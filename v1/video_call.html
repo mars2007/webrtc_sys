@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebRTC ビデオ通話</title>
+<style>
+  :root {
+    --bg: #14171c;
+    --panel: #1c2028;
+    --accent: #4fd1c5;
+    --accent-dim: #2c8f85;
+    --danger: #e2574c;
+    --text: #e8eaed;
+    --text-dim: #8a919e;
+    --border: #2a2f3a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Segoe UI", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 16px 40px;
+  }
+  h1 {
+    font-size: 1.3rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    margin: 0 0 4px;
+  }
+  .subtitle {
+    color: var(--text-dim);
+    font-size: 0.85rem;
+    margin-bottom: 24px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    width: 100%;
+    max-width: 480px;
+    margin-bottom: 20px;
+  }
+  .panel-label {
+    font-size: 0.75rem;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 8px;
+  }
+  .my-id-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .my-id {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: 0.03em;
+    word-break: break-all;
+  }
+  .copy-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 0.75rem;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    margin-right: 6px;
+  }
+  .status-dot.on { background: var(--accent); }
+  .status-line { font-size: 0.8rem; color: var(--text-dim); margin-top: 8px; }
+
+  .connect-row {
+    display: flex;
+    gap: 8px;
+  }
+  input[type="text"] {
+    flex: 1;
+    background: #0f1216;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    padding: 10px 12px;
+    font-size: 0.95rem;
+  }
+  input[type="text"]:focus { outline: none; border-color: var(--accent); }
+  button.primary {
+    background: var(--accent);
+    color: #0b1512;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 0.9rem;
+    white-space: nowrap;
+  }
+  button.primary:hover { background: var(--accent-dim); }
+  button.primary:disabled { background: #3a3f47; color: var(--text-dim); cursor: not-allowed; }
+
+  .videos {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    width: 100%;
+    max-width: 900px;
+  }
+  @media (max-width: 640px) {
+    .videos { grid-template-columns: 1fr; }
+  }
+  .video-card {
+    position: relative;
+    background: #000;
+    border-radius: 12px;
+    overflow: hidden;
+    aspect-ratio: 4 / 3;
+    border: 1px solid var(--border);
+  }
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    background: #000;
+  }
+  .video-label {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    font-size: 0.75rem;
+    background: rgba(0,0,0,0.55);
+    padding: 3px 9px;
+    border-radius: 20px;
+    color: var(--text);
+  }
+
+  .controls {
+    display: flex;
+    gap: 12px;
+    margin-top: 22px;
+  }
+  .icon-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 1.1rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .icon-btn.off { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .icon-btn.hangup { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .icon-btn.hangup:hover { background: #c8463c; }
+
+  .log {
+    width: 100%;
+    max-width: 480px;
+    font-size: 0.75rem;
+    color: var(--text-dim);
+    margin-top: 16px;
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+
+  <h1>ビデオ通話</h1>
+  <div class="subtitle">シグナリングは無料の公開PeerServer(0.peerjs.com)を利用しています</div>
+
+  <div class="panel">
+    <div class="panel-label">自分のID(相手に伝えてください)</div>
+    <div class="my-id-row">
+      <span class="my-id" id="myId">接続中...</span>
+      <button class="copy-btn" id="copyBtn">コピー</button>
+    </div>
+    <div class="status-line"><span class="status-dot" id="statusDot"></span><span id="statusText">シグナリングサーバに接続しています</span></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-label">相手のIDを入力して発信</div>
+    <div class="connect-row">
+      <input type="text" id="remoteId" placeholder="相手のID">
+      <button class="primary" id="callBtn" disabled>発信</button>
+    </div>
+  </div>
+
+  <div class="videos">
+    <div class="video-card">
+      <video id="localVideo" autoplay playsinline muted></video>
+      <div class="video-label">自分</div>
+    </div>
+    <div class="video-card">
+      <video id="remoteVideo" autoplay playsinline></video>
+      <div class="video-label">相手</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="icon-btn" id="micBtn" title="マイク ON/OFF">🎙️</button>
+    <button class="icon-btn" id="camBtn" title="カメラ ON/OFF">📷</button>
+    <button class="icon-btn hangup" id="hangupBtn" title="切断">📞</button>
+  </div>
+
+  <div class="log" id="log"></div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+  const logEl = document.getElementById('log');
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    logEl.innerHTML = `[${t}] ${msg}<br>` + logEl.innerHTML;
+  }
+
+  const myIdEl = document.getElementById('myId');
+  const statusDot = document.getElementById('statusDot');
+  const statusText = document.getElementById('statusText');
+  const callBtn = document.getElementById('callBtn');
+  const remoteIdInput = document.getElementById('remoteId');
+  const localVideo = document.getElementById('localVideo');
+  const remoteVideo = document.getElementById('remoteVideo');
+  const micBtn = document.getElementById('micBtn');
+  const camBtn = document.getElementById('camBtn');
+  const hangupBtn = document.getElementById('hangupBtn');
+  const copyBtn = document.getElementById('copyBtn');
+
+  let localStream = null;
+  let currentCall = null;
+  let micOn = true;
+  let camOn = true;
+
+  // PeerJSの無料公開クラウドサーバに接続(シグナリング専用)。
+  // 自前でサーバを立てたい場合はこの部分を new Peer(id, { host, port, path }) の形に変更してください。
+  const peer = new Peer(undefined, {
+    debug: 1
+  });
+
+  peer.on('open', (id) => {
+    myIdEl.textContent = id;
+    statusDot.classList.add('on');
+    statusText.textContent = 'シグナリングサーバに接続済み。相手にこのIDを伝えてください。';
+    callBtn.disabled = false;
+    log('自分のPeer IDを取得: ' + id);
+  });
+
+  peer.on('error', (err) => {
+    log('エラー: ' + err.type + ' - ' + err.message);
+    statusText.textContent = 'エラーが発生しました: ' + err.type;
+  });
+
+  // 相手からの着信を待ち受け、自動応答する
+  peer.on('call', async (call) => {
+    log('着信がありました。応答します。');
+    if (!localStream) {
+      await initLocalStream();
+    }
+    call.answer(localStream);
+    setupCallEvents(call);
+  });
+
+  async function initLocalStream() {
+    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    localVideo.srcObject = localStream;
+  }
+
+  function setupCallEvents(call) {
+    currentCall = call;
+    call.on('stream', (remoteStream) => {
+      remoteVideo.srcObject = remoteStream;
+      log('相手の映像を受信しました。通話を開始します。');
+    });
+    call.on('close', () => {
+      log('通話が終了しました。');
+      remoteVideo.srcObject = null;
+    });
+    call.on('error', (err) => {
+      log('通話エラー: ' + err);
+    });
+  }
+
+  callBtn.addEventListener('click', async () => {
+    const remoteId = remoteIdInput.value.trim();
+    if (!remoteId) {
+      alert('相手のIDを入力してください');
+      return;
+    }
+    if (!localStream) {
+      await initLocalStream();
+    }
+    log('発信中: ' + remoteId);
+    const call = peer.call(remoteId, localStream);
+    setupCallEvents(call);
+  });
+
+  micBtn.addEventListener('click', () => {
+    if (!localStream) return;
+    micOn = !micOn;
+    localStream.getAudioTracks().forEach(t => t.enabled = micOn);
+    micBtn.classList.toggle('off', !micOn);
+  });
+
+  camBtn.addEventListener('click', () => {
+    if (!localStream) return;
+    camOn = !camOn;
+    localStream.getVideoTracks().forEach(t => t.enabled = camOn);
+    camBtn.classList.toggle('off', !camOn);
+  });
+
+  hangupBtn.addEventListener('click', () => {
+    if (currentCall) {
+      currentCall.close();
+      currentCall = null;
+    }
+  });
+
+  copyBtn.addEventListener('click', () => {
+    navigator.clipboard.writeText(myIdEl.textContent).then(() => {
+      copyBtn.textContent = 'コピー済み';
+      setTimeout(() => copyBtn.textContent = 'コピー', 1500);
+    });
+  });
+
+  // ページを開いたら先にカメラ/マイクの使用許可を取得しておく
+  initLocalStream().catch(err => {
+    log('カメラ/マイクの取得に失敗しました: ' + err.message);
+  });
+</script>
+
+</body>
+</html>
