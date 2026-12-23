@@ -45,7 +45,8 @@
   .tile .status { position:absolute; left:50%; top:10px; transform:translateX(-50%); width:max-content; max-width:92%; text-align:center; font-size:.75rem; background:rgba(0,0,0,.75); border:1px solid var(--warn); border-radius:8px; padding:5px 10px; }
   .tile .status:empty { display:none; }
   .tile .play { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2; }
-  footer select { width:auto; }
+  #settings { position:absolute; left:50%; bottom:10px; transform:translateX(-50%); width:min(360px,94%); max-height:calc(100% - 20px); overflow:auto; z-index:30; gap:10px; padding:16px; }
+  #netInfo { font-size:.75rem; color:var(--text-dim); line-height:1.6; white-space:pre-line; }
   .tile .avatar { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:#222731; font-size:2.2rem; font-weight:700; }
   .tile.cam-off:not(.screen) .avatar { display:flex; }
   .tile .label { position:absolute; left:8px; bottom:8px; max-width:calc(100% - 16px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.72rem; background:rgba(0,0,0,.6); padding:3px 9px; border-radius:20px; }
@@ -89,10 +90,11 @@
 <!-- 入室前画面 -->
 <div id="lobby">
   <form class="card" id="joinForm">
-    <h1 id="lobbyTitle">ビデオ会議</h1>
+    <h1 id="lobbyTitle">ビデオ会議</h1><div class="note" id="versionText"></div>
     <video id="preview" autoplay playsinline muted></video>
     <div><label for="nameInput">表示名</label><input type="text" id="nameInput" maxlength="30" required autocomplete="name"></div>
     <div><label for="bgSelect">背景</label><select id="bgSelect" class="bg-select" disabled><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select></div>
+    <div><label for="qSelect">送信する画質</label><select id="qSelect" class="q-select"><option value="min">最低(160×120)</option><option value="low">低(320×240)</option><option value="mid">中(640×480)</option><option value="high">高(1280×720)</option></select></div>
     <div><label for="camSelect">カメラ</label><select id="camSelect"></select></div>
     <div><label for="micSelect">マイク</label><select id="micSelect"></select></div>
     <button class="primary" id="joinBtn" type="submit" disabled>準備中...</button>
@@ -103,7 +105,7 @@
 <!-- 会議画面 -->
 <div id="room" hidden>
   <header>
-    <span id="statusText">接続中...</span>
+    <span id="statusText">接続中...</span><span id="versionBadge"></span>
     <span id="timer">00:00</span>
     <span id="recBadge" hidden>● 録画中</span>
     <span class="spacer"></span>
@@ -112,6 +114,13 @@
   </header>
   <div class="main">
     <div id="videoGrid"></div>
+    <div class="card" id="settings" hidden>
+      <div><label for="bgSelect2">背景</label><select id="bgSelect2" class="bg-select"><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select></div>
+      <div><label for="qSelect2">自分が送信する画質</label><select id="qSelect2" class="q-select"><option value="min">最低(160×120)</option><option value="low">低(320×240)</option><option value="mid">中(640×480)</option><option value="high">高(1280×720)</option></select></div>
+      <button id="qAllBtn" hidden>この画質を全員に適用する</button>
+      <div id="netInfo"></div>
+      <button id="closeSettings">閉じる</button>
+    </div>
     <aside id="side" hidden>
       <div class="aside-head"><span id="sideTitle"></span><button id="closeSide">閉じる</button></div>
       <div class="pane" id="peoplePane">
@@ -135,7 +144,7 @@
     <button id="micBtn">マイクON</button>
     <button id="camBtn">映像ON</button>
     <button id="shareBtn">画面共有</button>
-    <select id="bgSelect2" class="bg-select" aria-label="背景"><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select>
+    <button id="settingsBtn">🖼 背景・画質</button>
     <button id="peopleBtn">参加者 <span id="peopleCount">1</span><span class="badge" id="waitBadge" hidden></span></button>
     <button id="chatBtn">チャット<span class="badge" id="chatBadge" hidden></span></button>
     <button id="handBtn">✋ 挙手</button>
@@ -155,6 +164,14 @@
 // 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
 // 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
 const PEER_OPTIONS = {};
+const APP_VERSION = 'v3';
+// 画質の段階(高さ・フレーム数・映像の最大ビットレート)
+const QUALITY = {
+  min:  { width: 160,  height: 120, fps: 12, bitrate: 100_000 },
+  low:  { width: 320,  height: 240, fps: 15, bitrate: 250_000 },
+  mid:  { width: 640,  height: 480, fps: 20, bitrate: 700_000 },
+  high: { width: 1280, height: 720, fps: 30, bitrate: 1_800_000 },
+};
 // 背景処理(人物の切り抜き)に使うMediaPipe Selfie Segmentationの配信元
 const SEG_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/';
 
@@ -165,6 +182,7 @@ const isHost = !hostIdFromUrl;
 let peer = null, myId = null, hostConn = null, myName = '';
 let camTrack, micTrack, screenTrack = null;
 let joined = false, ended = false, locked = false, recording = false;
+let quality = 'min';
 let viewMode = 'gallery', pinnedId = null, activeSpeaker = null, unread = 0, startedAt = 0;
 let audioCtx = null, recorder = null, recDest = null, recTicker = null;
 const state = { mic: true, cam: true, screen: false, hand: false };
@@ -212,7 +230,8 @@ function silentAudioTrack() {
   return t;
 }
 async function getTrack(kind, deviceId) {
-  const base = kind === 'video' ? { width: { ideal: 640 }, height: { ideal: 480 } } : { echoCancellation: true, noiseSuppression: true };
+  const q = QUALITY[quality];
+  const base = kind === 'video' ? { width: { ideal: q.width }, height: { ideal: q.height }, frameRate: { ideal: q.fps } } : { echoCancellation: true, noiseSuppression: true };
   if (deviceId) base.deviceId = { exact: deviceId };
   try {
     const s = await navigator.mediaDevices.getUserMedia({ [kind]: base });
@@ -310,7 +329,7 @@ async function processFrame() {
   catch (e) { toast('背景の処理でエラーが起きた'); setBackground('none'); }
   // 処理が重い端末では間隔を空け、画面の操作が固まらないようにする
   const took = performance.now() - began;
-  bgNext = performance.now() + Math.min(took, 500);
+  bgNext = performance.now() + Math.max(Math.min(took, 500), 1000 / QUALITY[quality].fps - took);
   bgBusy = false;
 }
 const requestAnimationFrameOrTimeout = (done) => {
@@ -356,7 +375,7 @@ function refreshVideo() {
   const mirrorOff = !!bgTrack && ['sea', 'room', 'image'].includes(bgMode);   // 画像の左右反転を防ぐ
   $('preview').classList.toggle('nomirror', mirrorOff);
   if (!joined) { $('preview').srcObject = new MediaStream([camOut()]); return; }
-  calls.forEach(c => replaceOn(c, 'video', track));
+  calls.forEach(c => { replaceOn(c, 'video', track); c.tuned = ''; });
   const tile = $('tile-' + myId);
   tile.classList.toggle('nomirror', mirrorOff);
   tile.querySelector('video').srcObject = new MediaStream([track]);
@@ -405,6 +424,59 @@ $('micSelect').onchange = async (e) => {
   micTrack = await getTrack('audio', e.target.value);
 };
 
+// ===== 画質 =====
+// 送信側の設定:解像度・フレーム数・ビットレートの上限を接続ごとに指定する
+async function tune(call) {
+  const sender = call.peerConnection?.getSenders().find(x => x.track?.kind === 'video');
+  if (!sender) return;
+  const q = QUALITY[quality];
+  const params = sender.getParameters();
+  if (!params.encodings?.length) return;
+  const screen = !!screenTrack;            // 画面共有は文字が読めるよう解像度を保つ
+  const height = sender.track.getSettings().height || camTrack.getSettings().height || q.height;
+  params.encodings[0].scaleResolutionDownBy = screen ? 1 : Math.max(1, height / q.height);
+  params.encodings[0].maxBitrate = screen ? 800_000 : q.bitrate;
+  params.encodings[0].maxFramerate = screen ? 8 : q.fps;
+  try { await sender.setParameters(params); call.tuned = quality + screen; } catch (e) {}
+}
+async function setQuality(name) {
+  if (!QUALITY[name]) return;
+  quality = name;
+  document.querySelectorAll('.q-select').forEach(e => e.value = name);
+  // 解像度を確実に切り替えるため、カメラを開き直す
+  if (!camTrack.isBlank) {
+    const deviceId = camTrack.getSettings().deviceId;
+    camTrack.stop();
+    camTrack = await getTrack('video', deviceId);
+    camTrack.enabled = !joined || state.cam;
+    useCameraForBackground();
+    refreshVideo();
+  }
+  calls.forEach(tune);
+}
+document.querySelectorAll('.q-select').forEach(e => e.onchange = () => setQuality(e.value));
+$('settingsBtn').onclick = () => { $('settings').hidden = !$('settings').hidden; updateNetInfo(); };
+$('closeSettings').onclick = () => $('settings').hidden = true;
+$('qAllBtn').onclick = () => { broadcast({ type: 'quality', name: quality }); toast('全員の送信画質をそろえた'); };
+// 受信中の映像の解像度・フレーム数・経路を表示する(原因の切り分け用)
+async function updateNetInfo() {
+  if ($('settings').hidden) return;
+  const lines = [];
+  for (const [id, call] of calls) {
+    const pc = call.peerConnection;
+    if (!pc) continue;
+    const stats = await pc.getStats();
+    let video, pair;
+    stats.forEach(r => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video') video = r;
+      if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+    });
+    const relay = pair && [pair.localCandidateId, pair.remoteCandidateId].some(c => stats.get(c)?.candidateType === 'relay');
+    lines.push(`${nameOf(id)}: ${video?.frameWidth || '-'}×${video?.frameHeight || '-'} / ${video?.framesPerSecond || 0}fps / ${pair ? (relay ? '中継(TURN)' : '直接') : '経路不明'}`);
+  }
+  $('netInfo').textContent = lines.length ? '受信状況\n' + lines.join('\n') : '受信状況:相手がいない';
+}
+
 // ===== 入室 =====
 $('joinForm').onsubmit = (ev) => {
   ev.preventDefault();
@@ -450,6 +522,9 @@ function enterRoom() {
   setInterval(tick, 1000);
   setInterval(detectSpeaker, 300);
   setInterval(checkTiles, 1000);
+  setInterval(updateNetInfo, 2000);
+  $('qAllBtn').hidden = !isHost;
+  $('versionBadge').textContent = APP_VERSION;
   if (isHost) toast('右上の「招待URLをコピー」で参加者を招待する');
 }
 
@@ -457,7 +532,7 @@ function enterRoom() {
 function requestJoin() {
   $('joinBtn').textContent = '主催者の許可を待っています...';
   hostConn = peer.connect(hostIdFromUrl, { reliable: true });
-  hostConn.on('open', () => hostConn.send({ type: 'join-request', name: myName }));
+  hostConn.on('open', () => hostConn.send({ type: 'join-request', name: myName, version: APP_VERSION }));
   hostConn.on('data', onHostMessage);
   hostConn.on('close', () => finish('主催者との接続が切れた。'));
   hostConn.on('error', () => finish('主催者に接続できなかった。'));
@@ -471,6 +546,7 @@ function onHostMessage(d) {
       startedAt = Date.now() - d.elapsed;
       setRecording(d.recording);
       enterRoom();
+      if (d.version !== APP_VERSION) alert('主催者のファイルが古い版である。主催者側も同じファイルに差し替える必要がある。');
       sendState();
       // 新しく入った側が、既存の全員(主催者を含む)に発信する
       members.forEach((_, id) => startCall(id));
@@ -490,6 +566,7 @@ function onHostMessage(d) {
     case 'state': updateMember(d.id, d.state); break;
     case 'chat': addChat(d.name, d.text); break;
     case 'reaction': showReaction(d.id, d.emoji); break;
+    case 'quality': setQuality(d.name); toast('主催者が画質を変更した'); break;
     case 'mute': if (state.mic) { state.mic = false; applyState(); toast('主催者がマイクをOFFにした'); } break;
     case 'lower-hand': state.hand = false; applyState(); break;
     case 'recording': setRecording(d.on); toast(d.on ? '主催者が録画を開始した' : '録画が終了した'); break;
@@ -506,6 +583,7 @@ function onGuestConnection(conn) {
     if (d.type === 'join-request') {
       if (guestConns.has(id) || waiting.has(id)) return;
       if (locked) return reject(conn, 'locked');
+      if (d.version !== APP_VERSION) alert(cleanName(d.name) + ' のファイルは版が異なる。全員が同じ版を使う必要がある。');
       waiting.set(id, { conn, name: cleanName(d.name) });
       toast(cleanName(d.name) + ' が待機室にいる');
       renderPeople();
@@ -542,7 +620,7 @@ function admit(id) {
   broadcast({ type: 'member-joined', id, name: w.name, state: initial });
   guestConns.set(id, w.conn);
   addTile(id, null, false);
-  w.conn.send({ type: 'accepted', members: list, elapsed: Date.now() - startedAt, recording });
+  w.conn.send({ type: 'accepted', members: list, version: APP_VERSION, elapsed: Date.now() - startedAt, recording });
   renderPeople();
 }
 function removeGuest(id) {
@@ -581,7 +659,11 @@ function checkTiles() {
     const video = tile.querySelector('video');
     const status = tile.querySelector('.status');
     const pc = calls.get(id)?.peerConnection;
-    if (pc?.connectionState === 'connected') { tile.dataset.since = ''; status.textContent = ''; }
+    if (pc?.connectionState === 'connected') {
+      tile.dataset.since = ''; status.textContent = '';
+      const call = calls.get(id);
+      if (call.tuned !== quality + !!screenTrack) tune(call);
+    }
     else {
       tile.dataset.since ||= Date.now();
       status.textContent = Date.now() - tile.dataset.since < 15000
@@ -828,7 +910,10 @@ function addChat(name, text) {
   msg.append(el('small', '', `${name}  ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`), document.createTextNode(text));
   $('chatList').append(msg);
   $('chatList').scrollTop = $('chatList').scrollHeight;
-  if (openPane !== 'chat') { $('chatBadge').hidden = false; $('chatBadge').textContent = ++unread; }
+  if (openPane !== 'chat') {
+    $('chatBadge').hidden = false; $('chatBadge').textContent = ++unread;
+    toast(`💬 ${name}: ${text.slice(0, 80)}`);
+  }
 }
 $('chatForm').onsubmit = (e) => {
   e.preventDefault();
@@ -951,6 +1036,7 @@ window.addEventListener('beforeunload', (e) => { if (joined && !ended) e.prevent
 window.addEventListener('pagehide', () => peer?.destroy());
 
 // ===== 初期化 =====
+$('versionText').textContent = '版: ' + APP_VERSION;
 $('lobbyTitle').textContent = isHost ? 'ビデオ会議を開く' : 'ビデオ会議に参加する';
 try { $('nameInput').value = localStorage.getItem('meetName') || ''; } catch (e) {}
 setupDevices();
