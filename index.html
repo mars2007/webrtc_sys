@@ -46,6 +46,10 @@
   .tile .status:empty { display:none; }
   .tile .play { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2; }
   #settings { position:absolute; left:50%; bottom:10px; transform:translateX(-50%); width:min(360px,94%); max-height:calc(100% - 20px); overflow:auto; z-index:30; gap:10px; padding:16px; }
+  #knock { position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:16px; }
+  #knock .card { max-width:380px; text-align:center; max-height:100%; overflow:auto; }
+  #knock .row { display:flex; gap:8px; align-items:center; }
+  #knock .row span { flex:1; text-align:left; overflow-wrap:anywhere; }
   #netInfo { font-size:.75rem; color:var(--text-dim); line-height:1.6; white-space:pre-line; }
   .tile .avatar { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:#222731; font-size:2.2rem; font-weight:700; }
   .tile.cam-off:not(.screen) .avatar { display:flex; }
@@ -155,6 +159,11 @@
   </footer>
 </div>
 <input type="file" id="bgFile" accept="image/*" hidden>
+<div id="knock" hidden><div class="card">
+  <strong>🙋 参加リクエスト</strong>
+  <div id="knockList"></div>
+  <button id="knockLater">あとで(参加者一覧から許可できる)</button>
+</div></div>
 <div id="toast" hidden></div>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -164,7 +173,7 @@
 // 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
 // 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
 const PEER_OPTIONS = {};
-const APP_VERSION = 'v3';
+const APP_VERSION = 'v4';
 // 画質の段階(高さ・フレーム数・映像の最大ビットレート)
 const QUALITY = {
   min:  { width: 160,  height: 120, fps: 12, bitrate: 100_000 },
@@ -491,13 +500,13 @@ $('joinForm').onsubmit = (ev) => {
 
   peer = new Peer(undefined, { debug: 1, ...PEER_OPTIONS });
   peer.on('open', (id) => {
-    if (joined) return;
+    if (joined) { if (isHost) $('statusText').textContent = '主催者'; return; }
     myId = id;
     if (isHost) enterRoom(); else requestJoin();
   });
   peer.on('call', onIncomingCall);
   if (isHost) peer.on('connection', onGuestConnection);
-  peer.on('disconnected', () => { if (!ended && !peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+  peer.on('disconnected', () => { if (isHost && joined && !ended) $('statusText').textContent = '⚠ 仲介サーバに再接続中(新しい参加を受け付けられない)'; if (!ended && !peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
   peer.on('error', (err) => {
     if (!joined && !isHost && err.type === 'peer-unavailable') return finish('会議が見つからない。主催者が会議を開いているか確認すること。');
     if (!joined) return finish('接続できなかった(' + err.type + ')。');
@@ -528,19 +537,53 @@ function enterRoom() {
   if (isHost) toast('右上の「招待URLをコピー」で参加者を招待する');
 }
 
+// ===== 参加リクエストのポップアップ(主催者) =====
+function renderKnock() {
+  const list = $('knockList');
+  list.replaceChildren();
+  waiting.forEach((w, id) => {
+    const row = el('div', 'row');
+    const allow = actionButton('許可', () => admit(id));
+    allow.className = 'primary';
+    row.append(el('span', '', w.name + (w.version === APP_VERSION ? '' : '(ファイルの版が違う)')), allow,
+      actionButton('拒否', () => { waiting.delete(id); reject(w.conn); renderPeople(); }));
+    list.append(row);
+  });
+  if (!waiting.size) $('knock').hidden = true;
+}
+$('knockLater').onclick = () => $('knock').hidden = true;
+
 // ===== 参加者側の制御 =====
+let knockTimer = null, delivered = false;
 function requestJoin() {
-  $('joinBtn').textContent = '主催者の許可を待っています...';
+  $('joinBtn').textContent = '主催者に接続中...';
   hostConn = peer.connect(hostIdFromUrl, { reliable: true });
-  hostConn.on('open', () => hostConn.send({ type: 'join-request', name: myName, version: APP_VERSION }));
+  const began = Date.now();
+  const knock = () => hostConn.open && hostConn.send({ type: 'join-request', name: myName, version: APP_VERSION });
+  hostConn.on('open', knock);
   hostConn.on('data', onHostMessage);
   hostConn.on('close', () => finish('主催者との接続が切れた。'));
   hostConn.on('error', () => finish('主催者に接続できなかった。'));
+  // 主催者から「受け付けた」と返るまで、再送しながら状況を表示する
+  knockTimer = setInterval(() => {
+    if (joined || ended || delivered) return clearInterval(knockTimer);
+    knock();
+    if (Date.now() - began < 15000) return;
+    const ice = hostConn.peerConnection?.iceConnectionState || '不明';
+    $('lobbyNote').textContent = hostConn.open
+      ? '主催者とはつながったが、受付の応答がない。主催者側のファイルが古い可能性がある。'
+      : `主催者の端末とつながらない(状態: ${ice})。(1) 主催者が会議画面を開いたままか (2) 招待URLが今の会議のものか (3) 別の回線で試すとどうか、を確認すること。`;
+  }, 3000);
 }
 
 function onHostMessage(d) {
   if (ended || !d) return;
   switch (d.type) {
+    case 'waiting':
+      delivered = true;
+      $('joinBtn').textContent = '主催者の許可を待っています...';
+      $('lobbyNote').textContent = 'リクエストは主催者に届いた。';
+      break;
     case 'accepted':
       d.members.forEach(m => members.set(m.id, { name: cleanName(m.name), state: cleanState(m.state) }));
       startedAt = Date.now() - d.elapsed;
@@ -578,15 +621,18 @@ function onHostMessage(d) {
 // ===== 主催者側の制御 =====
 function onGuestConnection(conn) {
   const id = conn.peer;
+  toast('接続してきている端末がある...');
   conn.on('data', (d) => {
     if (!d) return;
     if (d.type === 'join-request') {
-      if (guestConns.has(id) || waiting.has(id)) return;
+      if (guestConns.has(id)) return;
       if (locked) return reject(conn, 'locked');
-      if (d.version !== APP_VERSION) alert(cleanName(d.name) + ' のファイルは版が異なる。全員が同じ版を使う必要がある。');
-      waiting.set(id, { conn, name: cleanName(d.name) });
-      toast(cleanName(d.name) + ' が待機室にいる');
+      conn.send({ type: 'waiting' });
+      if (waiting.has(id)) return;
+      waiting.set(id, { conn, name: cleanName(d.name), version: d.version });
       renderPeople();
+      $('knock').hidden = false;
+      chime();
       return;
     }
     if (!guestConns.has(id)) return;   // 未許可の相手からの操作は受け付けない
@@ -853,9 +899,18 @@ $('shareBtn').onclick = async () => {
   } catch (e) { toast('画面共有を開始しなかった'); }
 };
 
+// 参加リクエストを音でも知らせる
+function chime() {
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.frequency.value = 880; gain.gain.value = 0.08;
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(); osc.stop(audioCtx.currentTime + 0.25);
+}
+
 // ===== 参加者一覧・待機室 =====
 function actionButton(label, fn) { const b = el('button', '', label); b.onclick = fn; return b; }
 function renderPeople() {
+  renderKnock();
   $('peopleCount').textContent = members.size + 1;
   $('waitBadge').hidden = !waiting.size;
   $('waitBadge').textContent = waiting.size;
