@@ -41,6 +41,11 @@
   .tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   .tile.self:not(.screen) video { transform:scaleX(-1); }
   .tile.screen video { object-fit:contain; }
+  .tile.self.nomirror video, #preview.nomirror { transform:none; }
+  .tile .status { position:absolute; left:50%; top:10px; transform:translateX(-50%); width:max-content; max-width:92%; text-align:center; font-size:.75rem; background:rgba(0,0,0,.75); border:1px solid var(--warn); border-radius:8px; padding:5px 10px; }
+  .tile .status:empty { display:none; }
+  .tile .play { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2; }
+  footer select { width:auto; }
   .tile .avatar { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:#222731; font-size:2.2rem; font-weight:700; }
   .tile.cam-off:not(.screen) .avatar { display:flex; }
   .tile .label { position:absolute; left:8px; bottom:8px; max-width:calc(100% - 16px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.72rem; background:rgba(0,0,0,.6); padding:3px 9px; border-radius:20px; }
@@ -87,6 +92,7 @@
     <h1 id="lobbyTitle">ビデオ会議</h1>
     <video id="preview" autoplay playsinline muted></video>
     <div><label for="nameInput">表示名</label><input type="text" id="nameInput" maxlength="30" required autocomplete="name"></div>
+    <div><label for="bgSelect">背景</label><select id="bgSelect" class="bg-select" disabled><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select></div>
     <div><label for="camSelect">カメラ</label><select id="camSelect"></select></div>
     <div><label for="micSelect">マイク</label><select id="micSelect"></select></div>
     <button class="primary" id="joinBtn" type="submit" disabled>準備中...</button>
@@ -129,6 +135,7 @@
     <button id="micBtn">マイクON</button>
     <button id="camBtn">映像ON</button>
     <button id="shareBtn">画面共有</button>
+    <select id="bgSelect2" class="bg-select" aria-label="背景"><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select>
     <button id="peopleBtn">参加者 <span id="peopleCount">1</span><span class="badge" id="waitBadge" hidden></span></button>
     <button id="chatBtn">チャット<span class="badge" id="chatBadge" hidden></span></button>
     <button id="handBtn">✋ 挙手</button>
@@ -138,6 +145,7 @@
     <button class="danger" id="leaveBtn">退出</button>
   </footer>
 </div>
+<input type="file" id="bgFile" accept="image/*" hidden>
 <div id="toast" hidden></div>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -147,6 +155,8 @@
 // 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
 // 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
 const PEER_OPTIONS = {};
+// 背景処理(人物の切り抜き)に使うMediaPipe Selfie Segmentationの配信元
+const SEG_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/';
 
 const $ = (id) => document.getElementById(id);
 const hostIdFromUrl = new URLSearchParams(location.search).get('host');
@@ -211,7 +221,159 @@ async function getTrack(kind, deviceId) {
     return kind === 'video' ? blankVideoTrack() : silentAudioTrack();
   }
 }
-const outStream = () => new MediaStream([micTrack, screenTrack || camTrack]);
+const camOut = () => bgTrack || camTrack;            // 背景処理中は加工後の映像を送る
+const videoOut = () => screenTrack || camOut();
+const outStream = () => new MediaStream([micTrack, videoOut()]);
+
+// ===== 背景のぼかし・画像の差し替え =====
+let bgMode = 'none', bgTrack = null, bgImage = null, segmenter = null, segReady = null, bgTicker = null, bgBusy = false, bgSeq = 0, bgNext = 0;
+const bgSource = document.createElement('video');
+bgSource.muted = bgSource.playsInline = true;
+const bgCanvas = document.createElement('canvas');
+const smallCanvas = document.createElement('canvas');
+const bgCtx = bgCanvas.getContext('2d');
+
+function loadScript(src) {
+  return new Promise((ok, ng) => {
+    const sc = document.createElement('script');
+    sc.src = src; sc.crossOrigin = 'anonymous'; sc.onload = ok;
+    sc.onerror = () => { sc.remove(); ng(new Error('load failed')); };
+    document.head.appendChild(sc);
+  });
+}
+function loadSegmenter() {
+  segReady ||= (async () => {
+    await loadScript(SEG_BASE + 'selfie_segmentation.js');
+    const seg = new SelfieSegmentation({ locateFile: (f) => SEG_BASE + f });
+    seg.setOptions({ modelSelection: 1 });
+    seg.onResults(drawBackground);
+    await seg.initialize();
+    segmenter = seg;
+  })().catch((e) => { segReady = null; throw e; });
+  return segReady;
+}
+function sampleImage(kind) {
+  const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 640, 480);
+  const [a, b] = kind === 'sea' ? ['#0f3d68', '#63b7c9'] : ['#6b3f2a', '#e3b778'];
+  grad.addColorStop(0, a); grad.addColorStop(1, b);
+  g.fillStyle = grad; g.fillRect(0, 0, 640, 480);
+  g.fillStyle = 'rgba(255,255,255,.12)';
+  [[90, 90, 60], [540, 130, 100], [470, 420, 70]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
+  return c;
+}
+function drawBackground(r) {
+  if (bgMode === 'none') return;
+  const W = r.image.width, H = r.image.height, g = bgCtx;
+  if (bgCanvas.width !== W || bgCanvas.height !== H) { bgCanvas.width = W; bgCanvas.height = H; }
+  const canFilter = 'filter' in g;
+  if (!bgTrack) $('toast').hidden = true;
+  g.save();
+  g.clearRect(0, 0, W, H);
+  if (canFilter) g.filter = 'blur(3px)';               // 輪郭をなじませる
+  g.drawImage(r.segmentationMask, 0, 0, W, H);
+  if (canFilter) g.filter = 'none';
+  g.globalCompositeOperation = 'source-in';            // 人物だけを残す
+  g.drawImage(r.image, 0, 0, W, H);
+  g.globalCompositeOperation = 'destination-over';     // 人物の後ろに背景を描く
+  if (bgMode.startsWith('blur')) {
+    const strong = bgMode === 'blur-l';
+    if (canFilter) {
+      g.filter = `blur(${strong ? 16 : 7}px)`;
+      g.drawImage(r.image, 0, 0, W, H);
+    } else {                                           // Safari向け:縮小して引き伸ばす
+      const k = strong ? 24 : 12;
+      smallCanvas.width = Math.ceil(W / k); smallCanvas.height = Math.ceil(H / k);
+      smallCanvas.getContext('2d').drawImage(r.image, 0, 0, smallCanvas.width, smallCanvas.height);
+      g.drawImage(smallCanvas, 0, 0, W, H);
+    }
+  } else if (bgImage) {
+    const k = Math.max(W / bgImage.width, H / bgImage.height);
+    g.drawImage(bgImage, (W - bgImage.width * k) / 2, (H - bgImage.height * k) / 2, bgImage.width * k, bgImage.height * k);
+  }
+  g.restore();
+  if (!bgTrack) {                                       // 最初の1枚ができてから送信を切り替える
+    bgTrack = bgCanvas.captureStream(20).getVideoTracks()[0];
+    bgTrack.enabled = !joined || state.cam;
+    refreshVideo();
+  }
+}
+async function processFrame() {
+  if (bgBusy || performance.now() < bgNext || !segmenter || bgMode === 'none' || bgSource.readyState < 2 || (joined && !state.cam)) return;
+  bgBusy = true;
+  const began = performance.now();
+  try {
+    await segmenter.send({ image: bgSource });
+    await new Promise(requestAnimationFrameOrTimeout);   // 描画の完了を待つ
+  }
+  catch (e) { toast('背景の処理でエラーが起きた'); setBackground('none'); }
+  // 処理が重い端末では間隔を空け、画面の操作が固まらないようにする
+  const took = performance.now() - began;
+  bgNext = performance.now() + Math.min(took, 500);
+  bgBusy = false;
+}
+const requestAnimationFrameOrTimeout = (done) => {
+  const timer = setTimeout(done, 200);
+  requestAnimationFrame(() => { clearTimeout(timer); done(); });
+};
+function useCameraForBackground() {
+  if (bgMode === 'none') return;
+  bgSource.srcObject = new MediaStream([camTrack]);
+  bgSource.play().catch(() => {});
+}
+function syncBgSelects() { document.querySelectorAll('.bg-select').forEach(e => e.value = bgMode === 'image' ? 'file' : bgMode); }
+async function setBackground(mode) {
+  const seq = ++bgSeq;
+  if (mode !== 'none') {
+    if (camTrack.isBlank) { toast('カメラを利用できない'); return syncBgSelects(); }
+    try {
+      if (!segmenter) toast('背景処理を読み込み中...');
+      await loadSegmenter();
+    } catch (e) { toast('背景処理を読み込めなかった'); return syncBgSelects(); }
+    if (seq !== bgSeq) return;                          // 読み込み中に選び直された
+  }
+  bgMode = mode;
+  if (mode === 'sea' || mode === 'room') bgImage = sampleImage(mode);
+  syncBgSelects();
+  if (mode === 'none') {
+    bgTicker?.terminate(); bgTicker = null;
+    bgTrack?.stop(); bgTrack = null;
+    bgSource.srcObject = null;
+  } else {
+    useCameraForBackground();
+    if (!bgTicker) {                                    // 裏のタブでも止まりにくいようWorkerで駆動
+      const url = URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)']));
+      bgTicker = new Worker(url); URL.revokeObjectURL(url);
+      bgTicker.onmessage = processFrame;
+    }
+  }
+  refreshVideo();
+}
+// 送信中の映像と自分の画面を、現在の映像に差し替える
+function refreshVideo() {
+  const track = videoOut();
+  const mirrorOff = !!bgTrack && ['sea', 'room', 'image'].includes(bgMode);   // 画像の左右反転を防ぐ
+  $('preview').classList.toggle('nomirror', mirrorOff);
+  if (!joined) { $('preview').srcObject = new MediaStream([camOut()]); return; }
+  calls.forEach(c => replaceOn(c, 'video', track));
+  const tile = $('tile-' + myId);
+  tile.classList.toggle('nomirror', mirrorOff);
+  tile.querySelector('video').srcObject = new MediaStream([track]);
+  playVideo(tile);
+}
+document.querySelectorAll('.bg-select').forEach(sel => sel.onchange = () => {
+  if (sel.value !== 'file') return setBackground(sel.value);
+  syncBgSelects();
+  $('bgFile').click();
+});
+$('bgFile').onchange = async () => {
+  const file = $('bgFile').files[0];
+  $('bgFile').value = '';
+  if (!file) return;
+  try { bgImage = await createImageBitmap(file); } catch (e) { return toast('画像を読み込めなかった'); }
+  setBackground('image');
+};
 
 async function setupDevices() {
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -229,12 +391,14 @@ async function setupDevices() {
     $(selId).value = track.isBlank ? '' : track.getSettings().deviceId;
   }
   $('joinBtn').disabled = false;
+  $('bgSelect').disabled = camTrack.isBlank;
   $('joinBtn').textContent = isHost ? '会議を開始' : '参加をリクエスト';
 }
 $('camSelect').onchange = async (e) => {
   camTrack.stop();
   camTrack = await getTrack('video', e.target.value);
-  $('preview').srcObject = new MediaStream([camTrack]);
+  useCameraForBackground();
+  refreshVideo();
 };
 $('micSelect').onchange = async (e) => {
   micTrack.stop();
@@ -279,10 +443,13 @@ function enterRoom() {
   $('copyBtn').hidden = $('hostActions').hidden = $('recBtn').hidden = !isHost;
   if (!navigator.mediaDevices.getDisplayMedia) $('shareBtn').hidden = true;
   addTile(myId, outStream(), true);
+  refreshVideo();
+  members.forEach((_, id) => addTile(id, null, false));
   watchAudio(myId, micTrack);
   applyState();
   setInterval(tick, 1000);
   setInterval(detectSpeaker, 300);
+  setInterval(checkTiles, 1000);
   if (isHost) toast('右上の「招待URLをコピー」で参加者を招待する');
 }
 
@@ -312,6 +479,7 @@ function onHostMessage(d) {
     case 'rejected': finish(d.reason === 'locked' ? '会議はロックされている。' : '主催者に参加を拒否された。'); break;
     case 'member-joined': {
       members.set(d.id, { name: cleanName(d.name), state: cleanState(d.state) });
+      addTile(d.id, null, false);
       const held = heldCalls.get(d.id);
       if (held) { heldCalls.delete(d.id); answerCall(held); }
       toast(nameOf(d.id) + ' が参加した');
@@ -373,6 +541,7 @@ function admit(id) {
   members.set(id, { name: w.name, state: initial });
   broadcast({ type: 'member-joined', id, name: w.name, state: initial });
   guestConns.set(id, w.conn);
+  addTile(id, null, false);
   w.conn.send({ type: 'accepted', members: list, elapsed: Date.now() - startedAt, recording });
   renderPeople();
 }
@@ -395,7 +564,43 @@ function onIncomingCall(call) {
   setTimeout(() => { if (heldCalls.get(call.peer) === call) { heldCalls.delete(call.peer); call.close(); } }, 10000);
 }
 function answerCall(call) { call.answer(outStream()); attachCall(call); }
-function startCall(id) { attachCall(peer.call(id, outStream())); }
+function startCall(id, retry = 0) {
+  const call = peer.call(id, outStream());
+  attachCall(call);
+  // 一定時間つながらなければ、発信側からかけ直す
+  setTimeout(() => {
+    if (ended || calls.get(id) !== call || !members.has(id)) return;
+    if (call.peerConnection?.connectionState !== 'connected' && retry < 2) startCall(id, retry + 1);
+  }, 10000);
+}
+// 各タイルの接続状況を表示し、止まっている映像は再生し直す
+function checkTiles() {
+  members.forEach((_, id) => {
+    const tile = $('tile-' + id);
+    if (!tile) return;
+    const video = tile.querySelector('video');
+    const status = tile.querySelector('.status');
+    const pc = calls.get(id)?.peerConnection;
+    if (pc?.connectionState === 'connected') { tile.dataset.since = ''; status.textContent = ''; }
+    else {
+      tile.dataset.since ||= Date.now();
+      status.textContent = Date.now() - tile.dataset.since < 15000
+        ? '映像を接続中...'
+        : `映像を接続できない(状態: ${pc?.iceConnectionState || '着信なし'})。ネットワークを確認`;
+    }
+    if (video.srcObject && video.paused) playVideo(tile);
+  });
+}
+// ブラウザが自動再生を止めた場合は、再生ボタンを出す
+function playVideo(tile) {
+  const video = tile.querySelector('video');
+  video.play().then(() => tile.querySelector('.play')?.remove()).catch((err) => {
+    if (err.name !== 'NotAllowedError' || !video.paused || tile.querySelector('.play')) return;
+    const b = el('button', 'primary play', 'タップして再生');
+    b.onclick = (e) => { e.stopPropagation(); audioCtx?.resume(); document.querySelectorAll('.tile').forEach(playVideo); };
+    tile.append(b);
+  });
+}
 
 function attachCall(call) {
   const id = call.peer;
@@ -407,7 +612,7 @@ function attachCall(call) {
     const audio = stream.getAudioTracks()[0];
     if (audio) watchAudio(id, audio);
     // 接続の確立中に画面共有を切り替えた場合に備えて、映像を送り直す
-    replaceOn(call, 'video', screenTrack || camTrack);
+    replaceOn(call, 'video', videoOut());
     replaceOn(call, 'audio', micTrack);
   });
   call.on('error', () => toast(nameOf(id) + ' との接続でエラーが起きた'));
@@ -441,7 +646,8 @@ function addTile(id, stream, isSelf) {
     const video = el('video');
     video.autoplay = video.playsInline = true;
     video.muted = isSelf;
-    tile.append(video, el('div', 'avatar'), el('div', 'label'), el('div', 'hand'));
+    video.onplaying = () => tile.querySelector('.play')?.remove();
+    tile.append(video, el('div', 'avatar'), el('div', 'label'), el('div', 'hand'), el('div', 'status'));
     tile.title = 'クリックで大きく表示';
     tile.onclick = () => {
       pinnedId = (pinnedId === id && viewMode === 'speaker') ? null : id;
@@ -450,7 +656,11 @@ function addTile(id, stream, isSelf) {
     };
     $('videoGrid').appendChild(tile);
   }
-  tile.querySelector('video').srcObject = stream;
+  if (stream) {
+    const video = tile.querySelector('video');
+    if (video.srcObject !== stream) video.srcObject = stream;
+    playVideo(tile);
+  }
   paintTile(id);
   layout();
 }
@@ -506,6 +716,7 @@ function detectSpeaker() {
 function applyState() {
   micTrack.enabled = state.mic;
   camTrack.enabled = state.cam;
+  if (bgTrack) bgTrack.enabled = state.cam;
   const set = (id, text, cls, on) => { $(id).textContent = text; $(id).classList.toggle(cls, on); };
   set('micBtn', state.mic ? 'マイクON' : 'マイクOFF', 'off', !state.mic);
   set('camBtn', state.cam ? '映像ON' : '映像OFF', 'off', !state.cam);
@@ -540,10 +751,8 @@ $('handBtn').onclick = () => { state.hand = !state.hand; applyState(); };
 
 // ===== 画面共有 =====
 function useVideoTrack() {
-  const track = screenTrack || camTrack;
-  calls.forEach(c => replaceOn(c, 'video', track));
-  $('tile-' + myId).querySelector('video').srcObject = new MediaStream([track]);
   state.screen = !!screenTrack;
+  refreshVideo();
   applyState(); layout();
 }
 function stopShare() {
@@ -722,7 +931,8 @@ function finish(message) {
   if (ended) return;
   ended = true;
   stopRecording();
-  [camTrack, micTrack, screenTrack].forEach(t => t?.stop());
+  bgTicker?.terminate();
+  [camTrack, micTrack, screenTrack, bgTrack].forEach(t => t?.stop());
   setTimeout(() => peer?.destroy(), 500);   // 退出通知が届くまで少し待つ
   const card = el('div', 'card');
   const again = el('button', 'primary', isHost ? '新しい会議を開く' : 'もう一度参加する');
