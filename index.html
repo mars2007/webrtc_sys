@@ -3,419 +3,747 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WebRTC ビデオ通話</title>
+<title>WebRTC ビデオ会議</title>
 <style>
   :root {
-    --bg: #14171c; --panel: #1c2028; --accent: #4fd1c5; --accent-dim: #2c8f85;
-    --danger: #e2574c; --text: #e8eaed; --text-dim: #8a919e; --border: #2a2f3a;
+    --bg:#14171c; --panel:#1c2028; --accent:#4fd1c5; --accent-dim:#2c8f85;
+    --danger:#e2574c; --warn:#e0b23c; --text:#e8eaed; --text-dim:#8a919e; --border:#2a2f3a;
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Segoe UI", sans-serif;
-    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
-    padding: 24px 16px 40px;
-  }
-  h1 { font-size: 1.3rem; font-weight: 600; margin: 0 0 4px; }
-  .subtitle { color: var(--text-dim); font-size: 0.85rem; margin-bottom: 24px; text-align: center; }
-  .panel {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-    padding: 18px 20px; width: 100%; max-width: 520px; margin-bottom: 20px;
-  }
-  .panel-label { font-size: 0.75rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px; }
-  .row { display: flex; gap: 8px; align-items: center; }
-  input[type="text"] {
-    flex: 1; background: #0f1216; border: 1px solid var(--border); border-radius: 8px;
-    color: var(--text); padding: 10px 12px; font-size: 0.85rem;
-  }
-  input[type="text"]:focus { outline: none; border-color: var(--accent); }
-  button.primary {
-    background: var(--accent); color: #0b1512; border: none; border-radius: 8px;
-    padding: 10px 18px; font-weight: 600; cursor: pointer; font-size: 0.9rem; white-space: nowrap;
-  }
-  button.primary:hover { background: var(--accent-dim); }
-  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); margin-right: 6px; }
-  .status-dot.on { background: var(--accent); }
-  .status-dot.pending { background: #e0b23c; }
-  .status-line { font-size: 0.8rem; color: var(--text-dim); margin-top: 10px; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); height:100vh; height:100dvh; overflow:hidden;
+    font-family:"Hiragino Kaku Gothic ProN","Yu Gothic","Segoe UI",sans-serif; }
+  button, input, select { font-family:inherit; font-size:0.85rem; }
+  button { cursor:pointer; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 14px; }
+  button:hover { border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { background:var(--accent); color:#0b1512; border:none; font-weight:700; }
+  button.danger { background:var(--danger); border:none; color:#fff; font-weight:700; }
+  input[type=text], select { width:100%; background:#0f1216; border:1px solid var(--border); border-radius:8px; color:var(--text); padding:9px 11px; }
 
-  /* 動的に人数分だけ並ぶビデオグリッド。列数はJSで人数に応じて計算する */
-  .videos {
-    display: grid;
-    gap: 12px;
-    width: 100%;
-    max-width: 1100px;
-  }
-  .video-card {
-    position: relative; background: #000; border-radius: 12px; overflow: hidden;
-    aspect-ratio: 4 / 3; border: 1px solid var(--border);
-  }
-  video { width: 100%; height: 100%; object-fit: cover; background: #000; }
-  .video-label {
-    position: absolute; left: 10px; bottom: 10px; font-size: 0.75rem;
-    background: rgba(0,0,0,0.55); padding: 3px 9px; border-radius: 20px;
-  }
+  /* 入室前画面 */
+  #lobby { height:100%; overflow:auto; display:flex; justify-content:center; align-items:flex-start; padding:24px 16px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:22px; width:100%; max-width:460px; display:flex; flex-direction:column; gap:12px; }
+  .card h1 { font-size:1.25rem; margin:0; }
+  .card label { font-size:.75rem; color:var(--text-dim); display:block; margin-bottom:4px; }
+  #preview { width:100%; aspect-ratio:4/3; background:#000; border-radius:10px; object-fit:cover; transform:scaleX(-1); }
+  .note { font-size:.75rem; color:var(--text-dim); line-height:1.6; }
 
-  .controls { display: flex; gap: 10px; margin-top: 22px; flex-wrap: wrap; justify-content: center; }
-  .state-btn {
-    min-width: 108px; height: 44px; padding: 0 18px; border-radius: 22px;
-    border: 1px solid var(--border); background: var(--panel); color: var(--text);
-    font-size: 0.85rem; font-weight: 700; cursor: pointer;
-    display: flex; align-items: center; justify-content: center; gap: 6px;
-  }
-  .state-btn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
-  .state-btn.is-off { background: rgba(226,87,76,0.12); border-color: var(--danger); color: var(--danger); }
-  .state-btn.is-off .dot { background: var(--danger); }
+  /* 会議画面 */
+  #room { height:100%; display:flex; flex-direction:column; }
+  header { display:flex; gap:12px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--border); font-size:.8rem; flex-wrap:wrap; }
+  header .spacer { flex:1; }
+  #recBadge { color:var(--danger); font-weight:700; }
+  .main { flex:1; min-height:0; display:flex; position:relative; }
+  #videoGrid { flex:1; min-width:0; min-height:0; padding:10px; display:grid; gap:8px; grid-auto-rows:1fr; }
+  .tile { position:relative; background:#000; border-radius:10px; overflow:hidden; border:2px solid var(--border); min-height:0; min-width:0; }
+  .tile.speaking { border-color:var(--accent); }
+  .tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .tile.self:not(.screen) video { transform:scaleX(-1); }
+  .tile.screen video { object-fit:contain; }
+  .tile .avatar { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:#222731; font-size:2.2rem; font-weight:700; }
+  .tile.cam-off:not(.screen) .avatar { display:flex; }
+  .tile .label { position:absolute; left:8px; bottom:8px; max-width:calc(100% - 16px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.72rem; background:rgba(0,0,0,.6); padding:3px 9px; border-radius:20px; }
+  .tile .hand { position:absolute; right:8px; top:6px; font-size:1.5rem; }
+  .tile .reaction { position:absolute; left:50%; bottom:30%; font-size:2.8rem; animation:float 2.4s ease-out forwards; pointer-events:none; }
+  @keyframes float { from { transform:translate(-50%,0); opacity:1; } to { transform:translate(-50%,-90px); opacity:0; } }
 
-  .log { width: 100%; max-width: 520px; font-size: 0.75rem; color: var(--text-dim); margin-top: 16px; line-height: 1.6; }
+  /* スピーカービュー:主役を大きく、他はサムネイル */
+  #videoGrid.speaker { display:flex; flex-wrap:wrap; align-content:flex-start; justify-content:center; overflow:auto; }
+  #videoGrid.speaker .tile { width:150px; height:100px; order:1; }
+  #videoGrid.speaker .tile.featured { order:0; width:100%; height:calc(100% - 110px); }
+  #videoGrid.speaker .tile.featured:only-child { height:100%; }
 
-  /* 待機室(参加リクエスト)ポップアップ */
-  .overlay {
-    position: fixed; inset: 0; background: rgba(0,0,0,0.6);
-    display: none; align-items: center; justify-content: center; z-index: 50;
+  aside { width:320px; border-left:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+  .aside-head { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-bottom:1px solid var(--border); font-weight:700; font-size:.85rem; }
+  .pane { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .scroll { flex:1; overflow:auto; padding:10px 12px; font-size:.83rem; line-height:1.6; }
+  .msg { margin-bottom:10px; overflow-wrap:anywhere; white-space:pre-wrap; }
+  .msg small { color:var(--text-dim); display:block; }
+  .compose { display:flex; gap:6px; padding:10px; border-top:1px solid var(--border); }
+  .compose button { white-space:nowrap; }
+  .person { display:flex; align-items:center; gap:6px; margin-bottom:8px; }
+  .person .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .person button { padding:3px 8px; font-size:.72rem; }
+  .section { font-size:.72rem; color:var(--text-dim); margin:4px 0 8px; }
+  .host-actions { display:flex; flex-wrap:wrap; gap:6px; padding:10px; border-top:1px solid var(--border); }
+
+  footer { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; padding:10px; border-top:1px solid var(--border); }
+  footer button.off { border-color:var(--danger); color:var(--danger); }
+  footer button.active { border-color:var(--accent); color:var(--accent); }
+  .badge { background:var(--danger); color:#fff; border-radius:10px; padding:0 6px; margin-left:4px; font-size:.7rem; }
+  #toast { position:fixed; left:50%; top:54px; transform:translateX(-50%); background:#000c; border:1px solid var(--border); padding:8px 16px; border-radius:20px; font-size:.82rem; z-index:60; max-width:92%; }
+  @media (max-width:700px) {
+    aside { position:absolute; inset:0; width:100%; z-index:20; }
+    footer button { padding:7px 10px; font-size:.76rem; }
   }
-  .overlay.show { display: flex; }
-  .request-card {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-    padding: 28px 26px; width: 90%; max-width: 360px; text-align: center;
-  }
-  .request-card .icon { font-size: 2rem; margin-bottom: 10px; }
-  .request-card p { font-size: 0.95rem; margin: 0 0 8px; line-height: 1.6; }
-  .request-card .queue-note { font-size: 0.75rem; color: var(--text-dim); margin-bottom: 18px; }
-  .request-actions { display: flex; gap: 10px; justify-content: center; }
-  .request-actions button {
-    flex: 1; padding: 11px 0; border-radius: 8px; border: none; font-weight: 700; cursor: pointer; font-size: 0.9rem;
-  }
-  .btn-allow { background: var(--accent); color: #0b1512; }
-  .btn-deny { background: #2a2f3a; color: var(--text); }
 </style>
 </head>
 <body>
 
-  <h1 id="pageTitle">ビデオ通話</h1>
-  <div class="subtitle">シグナリングは無料の公開PeerServer(0.peerjs.com)を利用しています</div>
+<!-- 入室前画面 -->
+<div id="lobby">
+  <form class="card" id="joinForm">
+    <h1 id="lobbyTitle">ビデオ会議</h1>
+    <video id="preview" autoplay playsinline muted></video>
+    <div><label for="nameInput">表示名</label><input type="text" id="nameInput" maxlength="30" required autocomplete="name"></div>
+    <div><label for="camSelect">カメラ</label><select id="camSelect"></select></div>
+    <div><label for="micSelect">マイク</label><select id="micSelect"></select></div>
+    <button class="primary" id="joinBtn" type="submit" disabled>準備中...</button>
+    <div class="note" id="lobbyNote">映像と音声はWebRTCで参加者間を直接(必要に応じて中継サーバ経由で)送受信する。接続の仲介には公開PeerServer(0.peerjs.com)を利用する。</div>
+  </form>
+</div>
 
-  <!-- 主催者用パネル -->
-  <div class="panel" id="hostPanel" style="display:none;">
-    <div class="panel-label">会議URL(このURLを相手に送ってください)</div>
-    <div class="row">
-      <input type="text" id="shareUrl" readonly>
-      <button class="primary" id="copyBtn">コピー</button>
-    </div>
-    <div class="status-line"><span class="status-dot" id="statusDot"></span><span id="statusText">シグナリングサーバに接続しています</span></div>
-  </div>
-
-  <!-- 参加者用パネル -->
-  <div class="panel" id="guestPanel" style="display:none;">
-    <div class="status-line" style="margin-top:0;"><span class="status-dot" id="statusDotGuest"></span><span id="statusTextGuest">主催者に接続しています...</span></div>
-  </div>
-
-  <div class="videos" id="videoGrid"></div>
-
-  <div class="controls">
-    <button class="state-btn" id="micBtn"><span class="dot"></span><span id="micBtnText">マイクON</span></button>
-    <button class="state-btn" id="camBtn"><span class="dot"></span><span id="camBtnText">映像ON</span></button>
-    <button class="state-btn is-off" id="hangupBtn"><span class="dot"></span><span id="hangupBtnText">通信OFF</span></button>
-  </div>
-
-  <div class="log" id="log"></div>
-
-  <!-- 参加リクエストのポップアップ(主催者用、複数人分キューイング) -->
-  <div class="overlay" id="requestOverlay">
-    <div class="request-card">
-      <div class="icon">🙋</div>
-      <p id="requestText">参加者が接続をリクエストしています。<br>許可しますか?</p>
-      <div class="queue-note" id="queueNote"></div>
-      <div class="request-actions">
-        <button class="btn-deny" id="denyBtn">拒否</button>
-        <button class="btn-allow" id="allowBtn">許可</button>
+<!-- 会議画面 -->
+<div id="room" hidden>
+  <header>
+    <span id="statusText">接続中...</span>
+    <span id="timer">00:00</span>
+    <span id="recBadge" hidden>● 録画中</span>
+    <span class="spacer"></span>
+    <button id="copyBtn" hidden>招待URLをコピー</button>
+    <button id="viewBtn">表示:ギャラリー</button>
+  </header>
+  <div class="main">
+    <div id="videoGrid"></div>
+    <aside id="side" hidden>
+      <div class="aside-head"><span id="sideTitle"></span><button id="closeSide">閉じる</button></div>
+      <div class="pane" id="peoplePane">
+        <div class="scroll" id="peopleList"></div>
+        <div class="host-actions" id="hostActions" hidden>
+          <button id="muteAllBtn">全員をミュート</button>
+          <button id="lockBtn">会議をロック</button>
+          <button id="admitAllBtn">全員を許可</button>
+        </div>
       </div>
-    </div>
+      <div class="pane" id="chatPane">
+        <div class="scroll" id="chatList"></div>
+        <form class="compose" id="chatForm">
+          <input type="text" id="chatInput" maxlength="500" placeholder="全員へメッセージ" autocomplete="off">
+          <button class="primary">送信</button>
+        </form>
+      </div>
+    </aside>
   </div>
+  <footer>
+    <button id="micBtn">マイクON</button>
+    <button id="camBtn">映像ON</button>
+    <button id="shareBtn">画面共有</button>
+    <button id="peopleBtn">参加者 <span id="peopleCount">1</span><span class="badge" id="waitBadge" hidden></span></button>
+    <button id="chatBtn">チャット<span class="badge" id="chatBadge" hidden></span></button>
+    <button id="handBtn">✋ 挙手</button>
+    <button class="react">👍</button>
+    <button class="react">👏</button>
+    <button id="recBtn" hidden>録画開始</button>
+    <button class="danger" id="leaveBtn">退出</button>
+  </footer>
+</div>
+<div id="toast" hidden></div>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
-  const logEl = document.getElementById('log');
-  function log(msg) {
-    const t = new Date().toLocaleTimeString();
-    logEl.innerHTML = `[${t}] ${msg}<br>` + logEl.innerHTML;
+'use strict';
+// ===== 設定 =====
+// 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
+// 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
+const PEER_OPTIONS = {};
+
+const $ = (id) => document.getElementById(id);
+const hostIdFromUrl = new URLSearchParams(location.search).get('host');
+const isHost = !hostIdFromUrl;
+
+let peer = null, myId = null, hostConn = null, myName = '';
+let camTrack, micTrack, screenTrack = null;
+let joined = false, ended = false, locked = false, recording = false;
+let viewMode = 'gallery', pinnedId = null, activeSpeaker = null, unread = 0, startedAt = 0;
+let audioCtx = null, recorder = null, recDest = null, recTicker = null;
+const state = { mic: true, cam: true, screen: false, hand: false };
+
+const members = new Map();      // 自分以外の参加者 id -> { name, state }
+const calls = new Map();        // id -> MediaConnection
+const heldCalls = new Map();    // 名簿の通知より先に届いた着信
+const guestConns = new Map();   // 主催者のみ: 許可済みゲスト id -> DataConnection
+const waiting = new Map();      // 主催者のみ: 待機室 id -> { conn, name }
+const analysers = new Map();    // id -> { source, analyser }
+
+// ===== 共通の小道具 =====
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').hidden = true, 3500);
+}
+function el(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;   // 受信文字列は常にtextContentで扱う
+  return e;
+}
+const cleanName = (s) => String(s || '').trim().slice(0, 30) || '名無し';
+const cleanState = (s) => ({ mic: !!s?.mic, cam: !!s?.cam, screen: !!s?.screen, hand: !!s?.hand });
+const nameOf = (id) => id === myId ? myName : (members.get(id)?.name || '参加者');
+
+// ===== カメラ・マイク =====
+// 機器がない場合も送信経路を確保するため、代替の黒映像と無音を作る
+function blankVideoTrack() {
+  const c = document.createElement('canvas'); c.width = 320; c.height = 240;
+  const g = c.getContext('2d');
+  const draw = () => { g.fillStyle = '#000'; g.fillRect(0, 0, 320, 240); };
+  draw(); setInterval(draw, 1000);
+  const t = c.captureStream(1).getVideoTracks()[0];
+  t.isBlank = true;
+  return t;
+}
+function silentAudioTrack() {
+  audioCtx ||= new AudioContext();
+  const t = audioCtx.createMediaStreamDestination().stream.getAudioTracks()[0];
+  t.isBlank = true;
+  return t;
+}
+async function getTrack(kind, deviceId) {
+  const base = kind === 'video' ? { width: { ideal: 640 }, height: { ideal: 480 } } : { echoCancellation: true, noiseSuppression: true };
+  if (deviceId) base.deviceId = { exact: deviceId };
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ [kind]: base });
+    return s.getTracks()[0];
+  } catch (e) {
+    return kind === 'video' ? blankVideoTrack() : silentAudioTrack();
   }
-  function shortId(id) { return id ? id.slice(0, 4) : ''; }
+}
+const outStream = () => new MediaStream([micTrack, screenTrack || camTrack]);
 
-  const videoGrid = document.getElementById('videoGrid');
-  const micBtn = document.getElementById('micBtn');
-  const camBtn = document.getElementById('camBtn');
-  const hangupBtn = document.getElementById('hangupBtn');
-  const micBtnText = document.getElementById('micBtnText');
-  const camBtnText = document.getElementById('camBtnText');
-  const hangupBtnText = document.getElementById('hangupBtnText');
-
-  const hostPanel = document.getElementById('hostPanel');
-  const guestPanel = document.getElementById('guestPanel');
-  const shareUrlInput = document.getElementById('shareUrl');
-  const copyBtn = document.getElementById('copyBtn');
-  const statusDot = document.getElementById('statusDot');
-  const statusText = document.getElementById('statusText');
-  const statusDotGuest = document.getElementById('statusDotGuest');
-  const statusTextGuest = document.getElementById('statusTextGuest');
-
-  const requestOverlay = document.getElementById('requestOverlay');
-  const requestText = document.getElementById('requestText');
-  const queueNote = document.getElementById('queueNote');
-  const allowBtn = document.getElementById('allowBtn');
-  const denyBtn = document.getElementById('denyBtn');
-
-  let localStream = null;
-  let micOn = true, camOn = true;
-  let inCall = false;
-
-  // participants: peerId -> { call, tile, videoEl }
-  const participants = new Map();
-  // 主催者側だけが使う: 現在参加中のゲストIDの集合(新規参加者に配布するため)
-  const hostRoster = new Set();
-  // 主催者側だけが使う: 承認待ちの参加リクエスト(データ接続)のキュー
-  const pendingQueue = [];
-
-  // ---- タイル(ビデオ枠)の動的生成/削除と、人数に応じた均等分割 ----
-  function updateGridLayout() {
-    const total = videoGrid.children.length;
-    const cols = Math.max(1, Math.ceil(Math.sqrt(total)));
-    videoGrid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+async function setupDevices() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $('lobbyNote').textContent = 'このページではカメラとマイクを利用できない。https:// または http://localhost で開く必要がある。';
+    $('joinBtn').textContent = '利用できません';
+    return;
   }
-
-  function createTile(id, label, isLocal) {
-    // 同じIDのタイルが既にあれば作り直さず再利用する(重複表示の防止)
-    const existingCard = document.getElementById('tile-' + id);
-    if (existingCard) {
-      const existingVideo = existingCard.querySelector('video');
-      const existingLabel = existingCard.querySelector('.video-label');
-      if (existingLabel) existingLabel.textContent = label;
-      return existingVideo;
-    }
-
-    const card = document.createElement('div');
-    card.className = 'video-card';
-    card.id = 'tile-' + id;
-
-    const video = document.createElement('video');
-    video.autoplay = true;
-    video.playsInline = true;
-    if (isLocal) video.muted = true;
-
-    const labelEl = document.createElement('div');
-    labelEl.className = 'video-label';
-    labelEl.textContent = label;
-
-    card.appendChild(video);
-    card.appendChild(labelEl);
-    videoGrid.appendChild(card);
-    updateGridLayout();
-    return video;
+  [camTrack, micTrack] = [await getTrack('video'), await getTrack('audio')];
+  $('preview').srcObject = new MediaStream([camTrack]);
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  for (const [selId, kind, track] of [['camSelect', 'videoinput', camTrack], ['micSelect', 'audioinput', micTrack]]) {
+    const list = devices.filter(d => d.kind === kind && d.deviceId);
+    list.forEach((d, i) => $(selId).add(new Option(d.label || `機器${i + 1}`, d.deviceId)));
+    if (!list.length || track.isBlank) $(selId).add(new Option('利用できない(許可と接続を確認)', ''), 0);
+    $(selId).value = track.isBlank ? '' : track.getSettings().deviceId;
   }
+  $('joinBtn').disabled = false;
+  $('joinBtn').textContent = isHost ? '会議を開始' : '参加をリクエスト';
+}
+$('camSelect').onchange = async (e) => {
+  camTrack.stop();
+  camTrack = await getTrack('video', e.target.value);
+  $('preview').srcObject = new MediaStream([camTrack]);
+};
+$('micSelect').onchange = async (e) => {
+  micTrack.stop();
+  micTrack = await getTrack('audio', e.target.value);
+};
 
-  function removeTile(id) {
-    const card = document.getElementById('tile-' + id);
-    if (card) card.remove();
-    updateGridLayout();
-  }
+// ===== 入室 =====
+$('joinForm').onsubmit = (ev) => {
+  ev.preventDefault();
+  myName = cleanName($('nameInput').value);
+  try { localStorage.setItem('meetName', myName); } catch (e) {}
+  audioCtx ||= new AudioContext();
+  audioCtx.resume();
+  state.mic = !micTrack.isBlank;
+  state.cam = !camTrack.isBlank;
+  $('joinBtn').disabled = true;
+  $('joinBtn').textContent = '接続中...';
 
-  async function initLocalStream() {
-    if (localStream) return;
-    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-    const localVideo = createTile('self', '自分', true);
-    localVideo.srcObject = localStream;
-  }
-
-  // 通話(MediaConnection)を1件登録し、そのタイルの表示・後始末を設定する共通処理
-  function attachCall(peerId, call, label) {
-    // 同じ相手との接続が既にある場合は、古い方を閉じてから新しい接続に差し替える
-    // (参加リクエストの二重送信や再接続で通話が2重に張られるのを防ぐ)
-    const existing = participants.get(peerId);
-    if (existing && existing.call !== call) {
-      try { existing.call.close(); } catch (e) {}
-    }
-
-    participants.set(peerId, { call, videoEl: null });
-    inCall = true;
-    hangupBtn.classList.remove('is-off');
-    hangupBtnText.textContent = '通信ON';
-
-    call.on('stream', (remoteStream) => {
-      const videoEl = createTile(peerId, label || ('参加者(' + shortId(peerId) + ')'), false);
-      videoEl.srcObject = remoteStream;
-      const p = participants.get(peerId);
-      if (p) p.videoEl = videoEl;
-      log('参加者(' + shortId(peerId) + ')の映像を受信しました。');
-    });
-
-    call.on('close', () => {
-      // 差し替えで閉じた「古い」接続のcloseイベントでは、
-      // 既に新しい接続に置き換わっている参加者情報を誤って消さないようにする
-      if (participants.get(peerId)?.call !== call) return;
-
-      log('参加者(' + shortId(peerId) + ')との通話が終了しました。');
-      removeTile(peerId);
-      participants.delete(peerId);
-      hostRoster.delete(peerId);
-      if (participants.size === 0) {
-        inCall = false;
-        hangupBtn.classList.add('is-off');
-        hangupBtnText.textContent = '通信OFF';
-      }
-    });
-
-    call.on('error', (err) => log('通話エラー(' + shortId(peerId) + '): ' + err));
-  }
-
-  const peer = new Peer(undefined, { debug: 1 });
-
-  peer.on('error', (err) => log('エラー: ' + err.type + ' - ' + err.message));
-
-  // 誰からでも着信した通話には自動応答する(接続の可否は事前のjoin-request/許可で制御済みのため)
-  peer.on('call', (call) => {
-    call.answer(localStream);
-    attachCall(call.peer, call);
+  peer = new Peer(undefined, { debug: 1, ...PEER_OPTIONS });
+  peer.on('open', (id) => {
+    if (joined) return;
+    myId = id;
+    if (isHost) enterRoom(); else requestJoin();
   });
-
-  const params = new URLSearchParams(location.search);
-  const hostIdFromUrl = params.get('host');
-  const isGuest = !!hostIdFromUrl;
-
-  document.getElementById('pageTitle').textContent = isGuest ? 'ビデオ通話(参加者)' : 'ビデオ通話(主催者)';
-  hostPanel.style.display = isGuest ? 'none' : 'block';
-  guestPanel.style.display = isGuest ? 'block' : 'none';
-
-  peer.on('open', async (id) => {
-    await initLocalStream();
-
-    if (!isGuest) {
-      // ===== 主催者モード =====
-      const shareUrl = `${location.origin}${location.pathname}?host=${id}`;
-      shareUrlInput.value = shareUrl;
-      statusDot.classList.add('on');
-      statusText.textContent = '相手の参加を待っています。上のURLを送ってください。';
-      log('会議URLを発行しました。');
-
-      peer.on('connection', (conn) => {
-        conn.on('open', () => log('データ接続を受信しました(' + shortId(conn.peer) + ')。'));
-        conn.on('data', (data) => {
-          if (data.type === 'join-request') {
-            const alreadyIn = hostRoster.has(conn.peer);
-            const alreadyQueued = pendingQueue.some(c => c.peer === conn.peer);
-            if (alreadyIn || alreadyQueued) {
-              log('重複した参加リクエストを無視しました(' + shortId(conn.peer) + ')。');
-              return;
-            }
-            pendingQueue.push(conn);
-            log('参加リクエストを受信しました(' + shortId(conn.peer) + ')。');
-            showNextPending();
-          }
-        });
-      });
-
-    } else {
-      // ===== 参加者モード =====
-      statusTextGuest.textContent = '主催者に接続しています...';
-
-      const conn = peer.connect(hostIdFromUrl);
-      conn.on('open', () => {
-        conn.send({ type: 'join-request' });
-        statusDotGuest.classList.add('pending');
-        statusTextGuest.textContent = '主催者の許可を待っています...';
-        log('参加リクエストを送信しました。');
-      });
-      conn.on('data', (data) => {
-        if (data.type === 'accepted') {
-          statusDotGuest.classList.remove('pending');
-          statusDotGuest.classList.add('on');
-          statusTextGuest.textContent = '許可されました。通話に参加します。';
-          log('主催者に許可されました。');
-
-          // 主催者からは自動的に発信してもらえるので、
-          // 自分からは「既に参加している他のゲスト」全員に発信する
-          (data.peers || []).forEach((peerId) => {
-            const call = peer.call(peerId, localStream);
-            attachCall(peerId, call);
-          });
-        } else if (data.type === 'rejected') {
-          statusDotGuest.classList.remove('pending');
-          statusTextGuest.textContent = '主催者に接続を拒否されました。';
-          log('主催者に拒否されました。');
-        }
-      });
-      conn.on('error', (err) => log('接続エラー: ' + err));
-    }
+  peer.on('call', onIncomingCall);
+  if (isHost) peer.on('connection', onGuestConnection);
+  peer.on('disconnected', () => { if (!ended && !peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+  peer.on('error', (err) => {
+    if (!joined && !isHost && err.type === 'peer-unavailable') return finish('会議が見つからない。主催者が会議を開いているか確認すること。');
+    if (!joined) return finish('接続できなかった(' + err.type + ')。');
+    toast('通信エラー: ' + err.type);
   });
+};
 
-  // ---- 主催者用: 参加リクエストのキュー表示と許可/拒否 ----
-  function showNextPending() {
-    if (pendingQueue.length === 0) {
-      requestOverlay.classList.remove('show');
+function enterRoom() {
+  if (joined) return;
+  joined = true;
+  startedAt ||= Date.now();
+  $('lobby').hidden = true;
+  $('room').hidden = false;
+  $('statusText').textContent = isHost ? '主催者' : '参加者';
+  $('copyBtn').hidden = $('hostActions').hidden = $('recBtn').hidden = !isHost;
+  if (!navigator.mediaDevices.getDisplayMedia) $('shareBtn').hidden = true;
+  addTile(myId, outStream(), true);
+  watchAudio(myId, micTrack);
+  applyState();
+  setInterval(tick, 1000);
+  setInterval(detectSpeaker, 300);
+  if (isHost) toast('右上の「招待URLをコピー」で参加者を招待する');
+}
+
+// ===== 参加者側の制御 =====
+function requestJoin() {
+  $('joinBtn').textContent = '主催者の許可を待っています...';
+  hostConn = peer.connect(hostIdFromUrl, { reliable: true });
+  hostConn.on('open', () => hostConn.send({ type: 'join-request', name: myName }));
+  hostConn.on('data', onHostMessage);
+  hostConn.on('close', () => finish('主催者との接続が切れた。'));
+  hostConn.on('error', () => finish('主催者に接続できなかった。'));
+}
+
+function onHostMessage(d) {
+  if (ended || !d) return;
+  switch (d.type) {
+    case 'accepted':
+      d.members.forEach(m => members.set(m.id, { name: cleanName(m.name), state: cleanState(m.state) }));
+      startedAt = Date.now() - d.elapsed;
+      setRecording(d.recording);
+      enterRoom();
+      sendState();
+      // 新しく入った側が、既存の全員(主催者を含む)に発信する
+      members.forEach((_, id) => startCall(id));
+      renderPeople();
+      break;
+    case 'rejected': finish(d.reason === 'locked' ? '会議はロックされている。' : '主催者に参加を拒否された。'); break;
+    case 'member-joined': {
+      members.set(d.id, { name: cleanName(d.name), state: cleanState(d.state) });
+      const held = heldCalls.get(d.id);
+      if (held) { heldCalls.delete(d.id); answerCall(held); }
+      toast(nameOf(d.id) + ' が参加した');
+      renderPeople();
+      break;
+    }
+    case 'member-left': dropMember(d.id); break;
+    case 'state': updateMember(d.id, d.state); break;
+    case 'chat': addChat(d.name, d.text); break;
+    case 'reaction': showReaction(d.id, d.emoji); break;
+    case 'mute': if (state.mic) { state.mic = false; applyState(); toast('主催者がマイクをOFFにした'); } break;
+    case 'lower-hand': state.hand = false; applyState(); break;
+    case 'recording': setRecording(d.on); toast(d.on ? '主催者が録画を開始した' : '録画が終了した'); break;
+    case 'kicked': finish('主催者により退出させられた。'); break;
+    case 'end': finish('主催者が会議を終了した。'); break;
+  }
+}
+
+// ===== 主催者側の制御 =====
+function onGuestConnection(conn) {
+  const id = conn.peer;
+  conn.on('data', (d) => {
+    if (!d) return;
+    if (d.type === 'join-request') {
+      if (guestConns.has(id) || waiting.has(id)) return;
+      if (locked) return reject(conn, 'locked');
+      waiting.set(id, { conn, name: cleanName(d.name) });
+      toast(cleanName(d.name) + ' が待機室にいる');
+      renderPeople();
       return;
     }
-    const conn = pendingQueue[0];
-    requestText.textContent = `参加者(${shortId(conn.peer)})が接続をリクエストしています。許可しますか?`;
-    queueNote.textContent = pendingQueue.length > 1 ? `他に${pendingQueue.length - 1}件の待機中リクエストがあります` : '';
-    requestOverlay.classList.add('show');
+    if (!guestConns.has(id)) return;   // 未許可の相手からの操作は受け付けない
+    if (d.type === 'state') { updateMember(id, d.state); broadcast({ type: 'state', id, state: cleanState(d.state) }, id); }
+    else if (d.type === 'chat') {
+      const msg = { type: 'chat', name: nameOf(id), text: String(d.text || '').slice(0, 500) };
+      broadcast(msg, id); addChat(msg.name, msg.text);
+    }
+    else if (d.type === 'reaction' && ['👍', '👏'].includes(d.emoji)) { broadcast({ type: 'reaction', id, emoji: d.emoji }, id); showReaction(id, d.emoji); }
+    else if (d.type === 'leave') removeGuest(id);
+  });
+  const gone = () => { if (waiting.delete(id)) renderPeople(); removeGuest(id); };
+  conn.on('close', gone);
+  conn.on('iceStateChanged', (s) => { if (s === 'failed' || s === 'closed') gone(); });
+}
+
+function broadcast(msg, exceptId) {
+  guestConns.forEach((conn, id) => { if (id !== exceptId && conn.open) conn.send(msg); });
+}
+function reject(conn, reason) {
+  conn.send({ type: 'rejected', reason });
+  setTimeout(() => conn.close(), 800);
+}
+function admit(id) {
+  const w = waiting.get(id);
+  if (!w) return;
+  waiting.delete(id);
+  const list = [{ id: myId, name: myName, state }, ...[...members].map(([mid, m]) => ({ id: mid, ...m }))];
+  const initial = { mic: true, cam: true, screen: false, hand: false };
+  members.set(id, { name: w.name, state: initial });
+  broadcast({ type: 'member-joined', id, name: w.name, state: initial });
+  guestConns.set(id, w.conn);
+  w.conn.send({ type: 'accepted', members: list, elapsed: Date.now() - startedAt, recording });
+  renderPeople();
+}
+function removeGuest(id) {
+  const conn = guestConns.get(id);
+  if (!conn) return;
+  guestConns.delete(id);
+  broadcast({ type: 'member-left', id });
+  dropMember(id);
+  setTimeout(() => conn.close(), 800);
+}
+
+// ===== 映像・音声の接続 =====
+const isApproved = (id) => isHost ? guestConns.has(id) : members.has(id);
+
+function onIncomingCall(call) {
+  if (isApproved(call.peer)) return answerCall(call);
+  if (isHost) return call.close();          // 待機室を迂回した着信は拒否
+  heldCalls.set(call.peer, call);           // 主催者からの名簿通知を待つ
+  setTimeout(() => { if (heldCalls.get(call.peer) === call) { heldCalls.delete(call.peer); call.close(); } }, 10000);
+}
+function answerCall(call) { call.answer(outStream()); attachCall(call); }
+function startCall(id) { attachCall(peer.call(id, outStream())); }
+
+function attachCall(call) {
+  const id = call.peer;
+  calls.get(id)?.close();
+  calls.set(id, call);
+  call.on('stream', (stream) => {
+    if (calls.get(id) !== call) return;
+    addTile(id, stream, false);
+    const audio = stream.getAudioTracks()[0];
+    if (audio) watchAudio(id, audio);
+    // 接続の確立中に画面共有を切り替えた場合に備えて、映像を送り直す
+    replaceOn(call, 'video', screenTrack || camTrack);
+    replaceOn(call, 'audio', micTrack);
+  });
+  call.on('error', () => toast(nameOf(id) + ' との接続でエラーが起きた'));
+}
+function replaceOn(call, kind, track) {
+  const sender = call.peerConnection?.getSenders().find(s => s.track?.kind === kind);
+  if (sender && sender.track !== track) sender.replaceTrack(track).catch(() => {});
+}
+
+function dropMember(id) {
+  if (!members.has(id)) return;
+  toast(nameOf(id) + ' が退出した');
+  members.delete(id);
+  heldCalls.delete(id);
+  calls.get(id)?.close();
+  calls.delete(id);
+  analysers.get(id)?.source.disconnect();
+  analysers.delete(id);
+  $('tile-' + id)?.remove();
+  if (pinnedId === id) pinnedId = null;
+  if (activeSpeaker === id) activeSpeaker = null;
+  layout(); renderPeople();
+}
+
+// ===== タイルと表示切り替え =====
+function addTile(id, stream, isSelf) {
+  let tile = $('tile-' + id);
+  if (!tile) {
+    tile = el('div', 'tile' + (isSelf ? ' self' : ''));
+    tile.id = 'tile-' + id;
+    const video = el('video');
+    video.autoplay = video.playsInline = true;
+    video.muted = isSelf;
+    tile.append(video, el('div', 'avatar'), el('div', 'label'), el('div', 'hand'));
+    tile.title = 'クリックで大きく表示';
+    tile.onclick = () => {
+      pinnedId = (pinnedId === id && viewMode === 'speaker') ? null : id;
+      viewMode = pinnedId ? 'speaker' : 'gallery';
+      layout();
+    };
+    $('videoGrid').appendChild(tile);
   }
+  tile.querySelector('video').srcObject = stream;
+  paintTile(id);
+  layout();
+}
+function paintTile(id) {
+  const tile = $('tile-' + id);
+  if (!tile) return;
+  const s = id === myId ? state : members.get(id)?.state;
+  if (!s) return;
+  tile.classList.toggle('cam-off', !s.cam);
+  tile.classList.toggle('screen', s.screen);
+  tile.querySelector('.avatar').textContent = [...nameOf(id)][0];
+  tile.querySelector('.label').textContent = (s.mic ? '🎤 ' : '🔇 ') + nameOf(id) + (id === myId ? '(自分)' : '') + (s.screen ? ' - 画面共有中' : '');
+  tile.querySelector('.hand').textContent = s.hand ? '✋' : '';
+}
+function layout() {
+  const grid = $('videoGrid');
+  const tiles = [...grid.children];
+  $('viewBtn').textContent = viewMode === 'gallery' ? '表示:ギャラリー' : '表示:スピーカー';
+  grid.classList.toggle('speaker', viewMode === 'speaker');
+  const sharer = [myId, ...members.keys()].find(id => (id === myId ? state : members.get(id).state).screen && id !== myId);
+  const featured = pinnedId || sharer || activeSpeaker || [...members.keys()][0] || myId;
+  tiles.forEach(t => t.classList.toggle('featured', t.id === 'tile-' + featured));
+  const cols = viewMode === 'gallery' ? Math.max(1, Math.ceil(Math.sqrt(tiles.length))) : 1;
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+}
+$('viewBtn').onclick = () => { viewMode = viewMode === 'gallery' ? 'speaker' : 'gallery'; pinnedId = null; layout(); };
 
-  allowBtn.addEventListener('click', () => {
-    const conn = pendingQueue.shift();
-    if (!conn) return;
-
-    // 新しい参加者に、既存の参加者(ゲスト)一覧を渡す(自分同士で直接繋いでもらうため)
-    conn.send({ type: 'accepted', peers: Array.from(hostRoster) });
-    hostRoster.add(conn.peer);
-    log('参加を許可しました(' + shortId(conn.peer) + ')。発信します。');
-
-    const call = peer.call(conn.peer, localStream);
-    attachCall(conn.peer, call);
-
-    showNextPending();
+// ===== 話している人の検出 =====
+function watchAudio(id, track) {
+  analysers.get(id)?.source.disconnect();
+  const source = audioCtx.createMediaStreamSource(new MediaStream([track]));
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  source.connect(analyser);
+  if (recDest) source.connect(recDest);
+  analysers.set(id, { source, analyser });
+}
+function detectSpeaker() {
+  const buf = new Uint8Array(512);
+  let loudest = null, max = 0.04;
+  analysers.forEach(({ analyser }, id) => {
+    analyser.getByteTimeDomainData(buf);
+    const rms = Math.sqrt(buf.reduce((a, v) => a + ((v - 128) / 128) ** 2, 0) / buf.length);
+    const s = id === myId ? state : members.get(id)?.state;
+    const talking = !!s?.mic && rms > 0.04;
+    $('tile-' + id)?.classList.toggle('speaking', talking);
+    if (talking && id !== myId && rms > max) { max = rms; loudest = id; }
   });
+  if (loudest && loudest !== activeSpeaker) { activeSpeaker = loudest; layout(); }
+}
 
-  denyBtn.addEventListener('click', () => {
-    const conn = pendingQueue.shift();
-    if (!conn) return;
-    conn.send({ type: 'rejected' });
-    conn.close();
-    log('参加を拒否しました(' + shortId(conn.peer) + ')。');
-    showNextPending();
-  });
+// ===== 自分の状態 =====
+function applyState() {
+  micTrack.enabled = state.mic;
+  camTrack.enabled = state.cam;
+  const set = (id, text, cls, on) => { $(id).textContent = text; $(id).classList.toggle(cls, on); };
+  set('micBtn', state.mic ? 'マイクON' : 'マイクOFF', 'off', !state.mic);
+  set('camBtn', state.cam ? '映像ON' : '映像OFF', 'off', !state.cam);
+  set('shareBtn', state.screen ? '共有を停止' : '画面共有', 'active', state.screen);
+  set('handBtn', state.hand ? '✋ 手を下ろす' : '✋ 挙手', 'active', state.hand);
+  paintTile(myId);
+  sendState();
+  renderPeople();
+}
+function sendState() {
+  if (isHost) broadcast({ type: 'state', id: myId, state });
+  else if (hostConn?.open && joined) hostConn.send({ type: 'state', state });
+}
+function updateMember(id, s) {
+  const m = members.get(id);
+  if (!m) return;
+  const next = cleanState(s);
+  if (next.hand && !m.state.hand) toast(m.name + ' が挙手した');
+  if (next.screen && !m.state.screen) { viewMode = 'speaker'; pinnedId = null; }
+  m.state = next;
+  paintTile(id); layout(); renderPeople();
+}
+$('micBtn').onclick = () => {
+  if (micTrack.isBlank) return toast('マイクを利用できない');
+  state.mic = !state.mic; applyState();
+};
+$('camBtn').onclick = () => {
+  if (camTrack.isBlank) return toast('カメラを利用できない');
+  state.cam = !state.cam; applyState();
+};
+$('handBtn').onclick = () => { state.hand = !state.hand; applyState(); };
 
-  copyBtn.addEventListener('click', () => {
-    navigator.clipboard.writeText(shareUrlInput.value).then(() => {
-      copyBtn.textContent = 'コピー済み';
-      setTimeout(() => copyBtn.textContent = 'コピー', 1500);
+// ===== 画面共有 =====
+function useVideoTrack() {
+  const track = screenTrack || camTrack;
+  calls.forEach(c => replaceOn(c, 'video', track));
+  $('tile-' + myId).querySelector('video').srcObject = new MediaStream([track]);
+  state.screen = !!screenTrack;
+  applyState(); layout();
+}
+function stopShare() {
+  if (!screenTrack) return;
+  screenTrack.stop();
+  screenTrack = null;
+  useVideoTrack();
+}
+$('shareBtn').onclick = async () => {
+  if (screenTrack) return stopShare();
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    screenTrack = s.getVideoTracks()[0];
+    screenTrack.onended = stopShare;
+    useVideoTrack();
+  } catch (e) { toast('画面共有を開始しなかった'); }
+};
+
+// ===== 参加者一覧・待機室 =====
+function actionButton(label, fn) { const b = el('button', '', label); b.onclick = fn; return b; }
+function renderPeople() {
+  $('peopleCount').textContent = members.size + 1;
+  $('waitBadge').hidden = !waiting.size;
+  $('waitBadge').textContent = waiting.size;
+  const list = $('peopleList');
+  list.replaceChildren();
+  if (waiting.size) {
+    list.append(el('div', 'section', `待機室(${waiting.size}名)`));
+    waiting.forEach((w, id) => {
+      const row = el('div', 'person');
+      row.append(el('span', 'name', w.name),
+        actionButton('許可', () => admit(id)),
+        actionButton('拒否', () => { waiting.delete(id); reject(w.conn); renderPeople(); }));
+      list.append(row);
     });
+  }
+  list.append(el('div', 'section', '参加中'));
+  [[myId, { name: myName + '(自分)', state }], ...members].forEach(([id, m]) => {
+    const row = el('div', 'person');
+    row.append(el('span', 'name', m.name), el('span', '', `${m.state.hand ? '✋' : ''}${m.state.mic ? '🎤' : '🔇'}${m.state.cam ? '📷' : ''}`));
+    if (isHost && id !== myId) {
+      const send = (type) => guestConns.get(id)?.send({ type });
+      if (m.state.mic) row.append(actionButton('ミュート', () => send('mute')));
+      if (m.state.hand) row.append(actionButton('手を下ろす', () => send('lower-hand')));
+      row.append(actionButton('退出', () => {
+        if (!confirm(m.name + ' を退出させるか?')) return;
+        send('kicked'); removeGuest(id);
+      }));
+    }
+    list.append(row);
   });
+}
+$('muteAllBtn').onclick = () => { broadcast({ type: 'mute' }); toast('全員のマイクをOFFにした'); };
+$('lockBtn').onclick = () => { locked = !locked; $('lockBtn').textContent = locked ? 'ロックを解除' : '会議をロック'; };
+$('admitAllBtn').onclick = () => [...waiting.keys()].forEach(admit);
 
-  micBtn.addEventListener('click', () => {
-    if (!localStream) return;
-    micOn = !micOn;
-    localStream.getAudioTracks().forEach(t => t.enabled = micOn);
-    micBtn.classList.toggle('is-off', !micOn);
-    micBtnText.textContent = micOn ? 'マイクON' : 'マイクOFF';
-  });
+// ===== サイドパネル・チャット・リアクション =====
+let openPane = null;
+function showPane(name) {
+  openPane = openPane === name ? null : name;
+  $('side').hidden = !openPane;
+  $('peoplePane').hidden = openPane !== 'people';
+  $('chatPane').hidden = openPane !== 'chat';
+  $('sideTitle').textContent = openPane === 'people' ? '参加者' : 'チャット';
+  if (openPane === 'chat') { unread = 0; $('chatBadge').hidden = true; $('chatInput').focus(); }
+}
+$('peopleBtn').onclick = () => showPane('people');
+$('chatBtn').onclick = () => showPane('chat');
+$('closeSide').onclick = () => showPane(openPane);
 
-  camBtn.addEventListener('click', () => {
-    if (!localStream) return;
-    camOn = !camOn;
-    localStream.getVideoTracks().forEach(t => t.enabled = camOn);
-    camBtn.classList.toggle('is-off', !camOn);
-    camBtnText.textContent = camOn ? '映像ON' : '映像OFF';
-  });
+function addChat(name, text) {
+  const msg = el('div', 'msg');
+  msg.append(el('small', '', `${name}  ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`), document.createTextNode(text));
+  $('chatList').append(msg);
+  $('chatList').scrollTop = $('chatList').scrollHeight;
+  if (openPane !== 'chat') { $('chatBadge').hidden = false; $('chatBadge').textContent = ++unread; }
+}
+$('chatForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('chatInput').value.trim();
+  if (!text) return;
+  if (isHost) broadcast({ type: 'chat', name: myName, text });
+  else hostConn.send({ type: 'chat', text });
+  addChat(myName, text);
+  $('chatInput').value = '';
+};
+function showReaction(id, emoji) {
+  const r = el('div', 'reaction', emoji);
+  $('tile-' + id)?.append(r);
+  setTimeout(() => r.remove(), 2400);
+}
+document.querySelectorAll('.react').forEach(b => b.onclick = () => {
+  const emoji = b.textContent;
+  if (isHost) broadcast({ type: 'reaction', id: myId, emoji });
+  else hostConn.send({ type: 'reaction', emoji });
+  showReaction(myId, emoji);
+});
 
-  hangupBtn.addEventListener('click', () => {
-    // 全参加者との通話を終了する(自分がその場から抜ける)
-    participants.forEach(({ call }) => call.close());
-    participants.clear();
-    hostRoster.clear();
-    inCall = false;
-    hangupBtn.classList.add('is-off');
-    hangupBtnText.textContent = '通信OFF';
+// ===== 録画(主催者のみ・端末に保存) =====
+function setRecording(on) { recording = !!on; $('recBadge').hidden = !recording; }
+function drawRecording(g, W, H) {
+  g.fillStyle = '#14171c'; g.fillRect(0, 0, W, H);
+  const tiles = [...$('videoGrid').children];
+  const cols = Math.ceil(Math.sqrt(tiles.length)), rows = Math.ceil(tiles.length / cols);
+  tiles.forEach((t, i) => {
+    const x = (i % cols) * W / cols, y = Math.floor(i / cols) * H / rows, w = W / cols, h = H / rows;
+    const v = t.querySelector('video');
+    const off = t.classList.contains('cam-off') && !t.classList.contains('screen');
+    if (!off && v.videoWidth) {
+      const k = Math.min(w / v.videoWidth, h / v.videoHeight);
+      const dw = v.videoWidth * k, dh = v.videoHeight * k;
+      g.drawImage(v, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    }
+    g.fillStyle = '#fff'; g.font = '20px sans-serif';
+    g.fillText(t.querySelector('.label').textContent, x + 10, y + h - 12);
   });
+}
+function startRecording() {
+  if (!window.MediaRecorder) return toast('このブラウザは録画に対応していない');
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280; canvas.height = 720;
+  const g = canvas.getContext('2d');
+  recDest = audioCtx.createMediaStreamDestination();
+  analysers.forEach(a => a.source.connect(recDest));
+  drawRecording(g, 1280, 720);
+  // タブが裏に回っても描画が止まりにくいよう、Workerでタイマーを回す
+  const url = URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),66)']));
+  recTicker = new Worker(url);
+  URL.revokeObjectURL(url);
+  recTicker.onmessage = () => drawRecording(g, 1280, 720);
+  const stream = new MediaStream([...canvas.captureStream(15).getVideoTracks(), ...recDest.stream.getAudioTracks()]);
+  const type = ['video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'].find(t => MediaRecorder.isTypeSupported(t));
+  const chunks = [];
+  recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = () => {
+    const a = el('a');
+    a.href = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
+    a.download = `meeting-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${recorder.mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  };
+  recorder.start(1000);
+  setRecording(true);
+  $('recBtn').textContent = '録画停止';
+  broadcast({ type: 'recording', on: true });
+}
+function stopRecording() {
+  if (recorder?.state !== 'recording') return;
+  recorder.stop();
+  recTicker.terminate();
+  recDest = null;
+  setRecording(false);
+  $('recBtn').textContent = '録画開始';
+  broadcast({ type: 'recording', on: false });
+}
+$('recBtn').onclick = () => recording ? stopRecording() : startRecording();
+
+// ===== 招待・経過時間・ショートカット・退出 =====
+$('copyBtn').onclick = async () => {
+  const url = `${location.origin}${location.pathname}?host=${encodeURIComponent(myId)}`;
+  try { await navigator.clipboard.writeText(url); toast('招待URLをコピーした'); }
+  catch (e) { prompt('このURLをコピーして送ること', url); }
+};
+function tick() {
+  const s = Math.floor((Date.now() - startedAt) / 1000);
+  const mm = String(Math.floor(s / 60)).padStart(2, '0'), ss = String(s % 60).padStart(2, '0');
+  $('timer').textContent = `${mm}:${ss}`;
+}
+document.addEventListener('keydown', (e) => {
+  if (!joined || ended || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (['INPUT', 'SELECT'].includes(e.target.tagName)) return;
+  ({ m: $('micBtn'), v: $('camBtn'), h: $('handBtn') })[e.key.toLowerCase()]?.click();
+});
+function finish(message) {
+  if (ended) return;
+  ended = true;
+  stopRecording();
+  [camTrack, micTrack, screenTrack].forEach(t => t?.stop());
+  setTimeout(() => peer?.destroy(), 500);   // 退出通知が届くまで少し待つ
+  const card = el('div', 'card');
+  const again = el('button', 'primary', isHost ? '新しい会議を開く' : 'もう一度参加する');
+  again.onclick = () => location.reload();
+  card.append(el('h1', '', message), again);
+  $('lobby').replaceChildren(card);
+  $('lobby').hidden = false;
+  $('room').hidden = true;
+}
+$('leaveBtn').onclick = () => {
+  if (!confirm(isHost ? '全員の会議を終了するか?' : '会議から退出するか?')) return;
+  if (isHost) { broadcast({ type: 'end' }); waiting.forEach(w => w.conn.send({ type: 'end' })); finish('会議を終了した。'); }
+  else { if (hostConn?.open) hostConn.send({ type: 'leave' }); finish('会議から退出した。'); }
+};
+window.addEventListener('beforeunload', (e) => { if (joined && !ended) e.preventDefault(); });
+window.addEventListener('pagehide', () => peer?.destroy());
+
+// ===== 初期化 =====
+$('lobbyTitle').textContent = isHost ? 'ビデオ会議を開く' : 'ビデオ会議に参加する';
+try { $('nameInput').value = localStorage.getItem('meetName') || ''; } catch (e) {}
+setupDevices();
 </script>
-
 </body>
 </html>
