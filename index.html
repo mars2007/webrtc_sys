@@ -64,6 +64,14 @@
   #videoGrid.speaker .tile.featured { order:0; width:100%; height:calc(100% - 110px); }
   #videoGrid.speaker .tile.featured:only-child { height:100%; }
 
+  #videoGrid.sidebar { grid-auto-rows:auto; }
+  #videoGrid.sidebar .tile.featured { grid-column:1; }
+  #videoGrid.sidebar .tile:not(.featured) { grid-column:2; }
+  #videoGrid.spotlight { display:block; position:relative; }
+  #videoGrid.spotlight .tile { display:none; }
+  #videoGrid.spotlight .tile.featured { display:block; width:100%; height:100%; }
+  #videoGrid.spotlight .tile.self:not(.featured) { display:block; position:absolute; right:18px; top:18px; width:26%; max-width:180px; aspect-ratio:4/3; z-index:2; }
+  #reactMenu { position:absolute; left:50%; bottom:8px; transform:translateX(-50%); z-index:35; display:flex; gap:8px; padding:8px; background:var(--panel); border:1px solid var(--border); border-radius:12px; box-shadow:0 4px 16px #0008; white-space:nowrap; }
   aside { width:320px; border-left:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
   .aside-head { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-bottom:1px solid var(--border); font-weight:700; font-size:.85rem; }
   .pane { flex:1; min-height:0; display:flex; flex-direction:column; }
@@ -114,10 +122,20 @@
     <span id="recBadge" hidden>● 録画中</span>
     <span class="spacer"></span>
     <button id="copyBtn" hidden>招待URLをコピー</button>
-    <button id="viewBtn">表示:ギャラリー</button>
+    <select id="viewSelect" aria-label="表示の切り替え" style="width:auto">
+      <option value="gallery">表示:ギャラリー(均等)</option>
+      <option value="speaker">表示:スピーカー(下に一覧)</option>
+      <option value="sidebar">表示:サイドバー(右に一覧)</option>
+      <option value="spotlight">表示:集中(1人を大きく)</option>
+    </select>
   </header>
   <div class="main">
     <div id="videoGrid"></div>
+    <div id="reactMenu" hidden>
+      <button id="handBtn">✋ 挙手</button>
+      <button class="react">👍</button>
+      <button class="react">👏</button>
+    </div>
     <div class="card" id="settings" hidden>
       <div><label for="bgSelect2">背景</label><select id="bgSelect2" class="bg-select"><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select></div>
       <div><label for="qSelect2">自分が送信する画質</label><select id="qSelect2" class="q-select"><option value="min">最低(160×120)</option><option value="low">低(320×240)</option><option value="mid">中(640×480)</option><option value="high">高(1280×720)</option></select></div>
@@ -151,9 +169,7 @@
     <button id="settingsBtn">🖼 背景・画質</button>
     <button id="peopleBtn">参加者 <span id="peopleCount">1</span><span class="badge" id="waitBadge" hidden></span></button>
     <button id="chatBtn">チャット<span class="badge" id="chatBadge" hidden></span></button>
-    <button id="handBtn">✋ 挙手</button>
-    <button class="react">👍</button>
-    <button class="react">👏</button>
+    <button id="reactBtn" aria-haspopup="true" aria-expanded="false">✋ サイン ▲</button>
     <button id="recBtn" hidden>録画開始</button>
     <button class="danger" id="leaveBtn">退出</button>
   </footer>
@@ -173,7 +189,7 @@
 // 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
 // 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
 const PEER_OPTIONS = {};
-const APP_VERSION = 'v4';
+const APP_VERSION = 'v5';
 // 画質の段階(高さ・フレーム数・映像の最大ビットレート)
 const QUALITY = {
   min:  { width: 160,  height: 120, fps: 12, bitrate: 100_000 },
@@ -531,6 +547,7 @@ function enterRoom() {
   setInterval(tick, 1000);
   setInterval(detectSpeaker, 300);
   setInterval(checkTiles, 1000);
+  if (isHost) setInterval(syncKnock, 1000);
   setInterval(updateNetInfo, 2000);
   $('qAllBtn').hidden = !isHost;
   $('versionBadge').textContent = APP_VERSION;
@@ -549,9 +566,16 @@ function renderKnock() {
       actionButton('拒否', () => { waiting.delete(id); reject(w.conn); renderPeople(); }));
     list.append(row);
   });
-  if (!waiting.size) $('knock').hidden = true;
+  syncKnock();
 }
-$('knockLater').onclick = () => $('knock').hidden = true;
+// 待機室の状態からポップアップの表示を決める。「あとで」は20秒だけ有効
+function syncKnock() {
+  const now = Date.now();
+  const show = [...waiting.values()].some(w => w.snoozeUntil <= now);
+  if (show && $('knock').hidden) { $('knock').hidden = false; chime(); }
+  else if (!show) $('knock').hidden = true;
+}
+$('knockLater').onclick = () => { waiting.forEach(w => w.snoozeUntil = Date.now() + 20000); syncKnock(); };
 
 // ===== 参加者側の制御 =====
 let knockTimer = null, delivered = false;
@@ -626,13 +650,12 @@ function onGuestConnection(conn) {
     if (!d) return;
     if (d.type === 'join-request') {
       if (guestConns.has(id)) return;
-      if (locked) return reject(conn, 'locked');
+      if (locked) { toast('ロック中のため ' + cleanName(d.name) + ' の参加を断った'); return reject(conn, 'locked'); }
       conn.send({ type: 'waiting' });
       if (waiting.has(id)) return;
-      waiting.set(id, { conn, name: cleanName(d.name), version: d.version });
+      $('knock').hidden = true;                // 新しい依頼のたびに出し直す
+      waiting.set(id, { conn, name: cleanName(d.name), version: d.version, snoozeUntil: 0 });
       renderPeople();
-      $('knock').hidden = false;
-      chime();
       return;
     }
     if (!guestConns.has(id)) return;   // 未許可の相手からの操作は受け付けない
@@ -778,8 +801,8 @@ function addTile(id, stream, isSelf) {
     tile.append(video, el('div', 'avatar'), el('div', 'label'), el('div', 'hand'), el('div', 'status'));
     tile.title = 'クリックで大きく表示';
     tile.onclick = () => {
-      pinnedId = (pinnedId === id && viewMode === 'speaker') ? null : id;
-      viewMode = pinnedId ? 'speaker' : 'gallery';
+      if (viewMode === 'gallery') { viewMode = 'speaker'; pinnedId = id; }
+      else pinnedId = pinnedId === id ? null : id;
       layout();
     };
     $('videoGrid').appendChild(tile);
@@ -806,15 +829,23 @@ function paintTile(id) {
 function layout() {
   const grid = $('videoGrid');
   const tiles = [...grid.children];
-  $('viewBtn').textContent = viewMode === 'gallery' ? '表示:ギャラリー' : '表示:スピーカー';
-  grid.classList.toggle('speaker', viewMode === 'speaker');
-  const sharer = [myId, ...members.keys()].find(id => (id === myId ? state : members.get(id).state).screen && id !== myId);
+  $('viewSelect').value = viewMode;
+  grid.className = viewMode;
+  const sharer = [...members.keys()].find(id => members.get(id).state.screen);
   const featured = pinnedId || sharer || activeSpeaker || [...members.keys()][0] || myId;
-  tiles.forEach(t => t.classList.toggle('featured', t.id === 'tile-' + featured));
-  const cols = viewMode === 'gallery' ? Math.max(1, Math.ceil(Math.sqrt(tiles.length))) : 1;
-  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  tiles.forEach(t => { t.classList.toggle('featured', t.id === 'tile-' + featured); t.style.gridRow = ''; });
+  grid.style.gridTemplateColumns = grid.style.gridTemplateRows = '';
+  if (viewMode === 'gallery') {
+    grid.style.gridTemplateColumns = `repeat(${Math.max(1, Math.ceil(Math.sqrt(tiles.length)))}, minmax(0, 1fr))`;
+  } else if (viewMode === 'sidebar') {
+    const rows = Math.max(4, tiles.length - 1);
+    grid.style.gridTemplateColumns = tiles.length > 1 ? 'minmax(0, 1fr) clamp(96px, 24%, 200px)' : 'minmax(0, 1fr)';
+    grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+    const main = $('tile-' + featured);
+    if (main) main.style.gridRow = `1 / span ${rows}`;
+  }
 }
-$('viewBtn').onclick = () => { viewMode = viewMode === 'gallery' ? 'speaker' : 'gallery'; pinnedId = null; layout(); };
+$('viewSelect').onchange = () => { viewMode = $('viewSelect').value; pinnedId = null; layout(); };
 
 // ===== 話している人の検出 =====
 function watchAudio(id, track) {
@@ -850,6 +881,7 @@ function applyState() {
   set('camBtn', state.cam ? '映像ON' : '映像OFF', 'off', !state.cam);
   set('shareBtn', state.screen ? '共有を停止' : '画面共有', 'active', state.screen);
   set('handBtn', state.hand ? '✋ 手を下ろす' : '✋ 挙手', 'active', state.hand);
+  set('reactBtn', state.hand ? '✋ 挙手中 ▲' : '✋ サイン ▲', 'active', state.hand);
   paintTile(myId);
   sendState();
   renderPeople();
@@ -863,7 +895,7 @@ function updateMember(id, s) {
   if (!m) return;
   const next = cleanState(s);
   if (next.hand && !m.state.hand) toast(m.name + ' が挙手した');
-  if (next.screen && !m.state.screen) { viewMode = 'speaker'; pinnedId = null; }
+  if (next.screen && !m.state.screen) { if (viewMode === 'gallery') viewMode = 'speaker'; pinnedId = null; }
   m.state = next;
   paintTile(id); layout(); renderPeople();
 }
@@ -990,6 +1022,14 @@ document.querySelectorAll('.react').forEach(b => b.onclick = () => {
   else hostConn.send({ type: 'reaction', emoji });
   showReaction(myId, emoji);
 });
+
+function toggleReactMenu(open) {
+  $('reactMenu').hidden = !open;
+  $('reactBtn').setAttribute('aria-expanded', open);
+}
+$('reactBtn').onclick = () => toggleReactMenu($('reactMenu').hidden);
+$('reactMenu').addEventListener('click', (e) => { if (e.target.closest('button')) toggleReactMenu(false); });
+document.addEventListener('click', (e) => { if (!e.target.closest('#reactMenu, #reactBtn')) toggleReactMenu(false); });
 
 // ===== 録画(主催者のみ・端末に保存) =====
 function setRecording(on) { recording = !!on; $('recBadge').hidden = !recording; }
