@@ -141,6 +141,7 @@
       <div><label for="qSelect2">自分が送信する画質</label><select id="qSelect2" class="q-select"><option value="min">最低(160×120)</option><option value="low">低(320×240)</option><option value="mid">中(640×480)</option><option value="high">高(1280×720)</option></select></div>
       <button id="qAllBtn" hidden>この画質を全員に適用する</button>
       <div id="netInfo"></div>
+      <button id="diagBtn">診断情報をコピー</button>
       <button id="closeSettings">閉じる</button>
     </div>
     <aside id="side" hidden>
@@ -189,7 +190,7 @@
 // 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
 // 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
 const PEER_OPTIONS = {};
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 // 画質の段階(高さ・フレーム数・映像の最大ビットレート)
 const QUALITY = {
   min:  { width: 160,  height: 120, fps: 12, bitrate: 100_000 },
@@ -502,6 +503,12 @@ async function updateNetInfo() {
   $('netInfo').textContent = lines.length ? '受信状況\n' + lines.join('\n') : '受信状況:相手がいない';
 }
 
+$('diagBtn').onclick = async () => {
+  const text = [`版 ${APP_VERSION} / ${isHost ? '主催者' : '参加者'}`, navigator.userAgent, $('netInfo').textContent, ...diag].join('\n');
+  try { await navigator.clipboard.writeText(text); toast('診断情報をコピーした'); }
+  catch (e) { prompt('次の内容をコピーすること', text); }
+};
+
 // ===== 入室 =====
 $('joinForm').onsubmit = (ev) => {
   ev.preventDefault();
@@ -530,9 +537,18 @@ $('joinForm').onsubmit = (ev) => {
   });
 };
 
+function keepAwake() {
+  if (!ended && document.visibilityState === 'visible') navigator.wakeLock?.request('screen').catch(() => {});
+}
+document.addEventListener('visibilitychange', () => {
+  if (!joined) return;
+  record(document.visibilityState === 'visible' ? 'この画面に戻った' : 'この画面が裏に回った(または消灯)');
+  keepAwake();
+});
 function enterRoom() {
   if (joined) return;
   joined = true;
+  keepAwake();
   startedAt ||= Date.now();
   $('lobby').hidden = true;
   $('room').hidden = false;
@@ -634,6 +650,11 @@ function onHostMessage(d) {
     case 'chat': addChat(d.name, d.text); break;
     case 'reaction': showReaction(d.id, d.emoji); break;
     case 'quality': setQuality(d.name); toast('主催者が画質を変更した'); break;
+    case 'redial': {
+      const call = calls.get(hostIdFromUrl);
+      if (call && Date.now() - call.began > 8000) startCall(hostIdFromUrl);
+      break;
+    }
     case 'mute': if (state.mic) { state.mic = false; applyState(); toast('主催者がマイクをOFFにした'); } break;
     case 'lower-hand': state.hand = false; applyState(); break;
     case 'recording': setRecording(d.on); toast(d.on ? '主催者が録画を開始した' : '録画が終了した'); break;
@@ -711,15 +732,31 @@ function onIncomingCall(call) {
   setTimeout(() => { if (heldCalls.get(call.peer) === call) { heldCalls.delete(call.peer); call.close(); } }, 10000);
 }
 function answerCall(call) { call.answer(outStream()); attachCall(call); }
-function startCall(id, retry = 0) {
-  const call = peer.call(id, outStream());
-  attachCall(call);
-  // 一定時間つながらなければ、発信側からかけ直す
-  setTimeout(() => {
-    if (ended || calls.get(id) !== call || !members.has(id)) return;
-    if (call.peerConnection?.connectionState !== 'connected' && retry < 2) startCall(id, retry + 1);
-  }, 10000);
+const callerFor = new Set();   // 自分から発信した相手(切れたらかけ直す側)
+function startCall(id) {
+  callerFor.add(id);
+  attachCall(peer.call(id, outStream()));
 }
+// 接続の経過を記録する(診断用)
+const diag = [];
+function record(msg) {
+  diag.push(`${new Date().toLocaleTimeString()} ${msg}`);
+  if (diag.length > 80) diag.shift();
+}
+function watchCall(call) {
+  const pc = call.peerConnection;
+  if (!pc) return;
+  const who = nameOf(call.peer);
+  record(`${who}: 接続開始`);
+  pc.addEventListener('iceconnectionstatechange', () => record(`${who}: ${pc.iceConnectionState}`));
+  const types = new Set();
+  pc.addEventListener('icecandidate', (e) => {
+    const type = e.candidate?.type;
+    if (type && !types.has(type)) { types.add(type); record(`${who}: 自分の経路候補 ${type}`); }
+  });
+  pc.addEventListener('icecandidateerror', (e) => record(`${who}: サーバ応答エラー ${e.errorCode} ${e.url || ''}`));
+}
+
 // 各タイルの接続状況を表示し、止まっている映像は再生し直す
 function checkTiles() {
   members.forEach((_, id) => {
@@ -729,18 +766,32 @@ function checkTiles() {
     const status = tile.querySelector('.status');
     const pc = calls.get(id)?.peerConnection;
     if (pc?.connectionState === 'connected') {
-      tile.dataset.since = ''; status.textContent = '';
+      tile.dataset.since = ''; tile.dataset.was = '1'; status.textContent = '';
       const call = calls.get(id);
       if (call.tuned !== quality + !!screenTrack) tune(call);
     }
     else {
       tile.dataset.since ||= Date.now();
-      status.textContent = Date.now() - tile.dataset.since < 15000
-        ? '映像を接続中...'
-        : `映像を接続できない(状態: ${pc?.iceConnectionState || '着信なし'})。ネットワークを確認`;
+      const down = Date.now() - tile.dataset.since;
+      const state_ = pc?.iceConnectionState || '着信なし';
+      status.textContent = down < 15000
+        ? (tile.dataset.was ? '映像が途切れた。再接続中...' : '映像を接続中...')
+        : `映像を接続できない(状態: ${state_})。再接続を続けている`;
+      recover(id, down);
     }
     if (video.srcObject && video.paused) playVideo(tile);
   });
+}
+// 切れた状態が続いたら、発信側がかけ直す。受け側が主催者なら、かけ直しを依頼する
+function recover(id, down) {
+  const call = calls.get(id);
+  const age = call ? Date.now() - call.began : Infinity;
+  if (ended || peer.destroyed || peer.disconnected || down < 4000 || age < 10000) return;
+  if (callerFor.has(id)) { record(`${nameOf(id)}: かけ直し`); startCall(id); }
+  else if (isHost && call && Date.now() - (call.asked || 0) > 10000) {
+    call.asked = Date.now();
+    guestConns.get(id)?.send({ type: 'redial' });
+  }
 }
 // ブラウザが自動再生を止めた場合は、再生ボタンを出す
 function playVideo(tile) {
@@ -757,6 +808,8 @@ function attachCall(call) {
   const id = call.peer;
   calls.get(id)?.close();
   calls.set(id, call);
+  call.began = Date.now();
+  watchCall(call);
   call.on('stream', (stream) => {
     if (calls.get(id) !== call) return;
     addTile(id, stream, false);
@@ -780,6 +833,7 @@ function dropMember(id) {
   heldCalls.delete(id);
   calls.get(id)?.close();
   calls.delete(id);
+  callerFor.delete(id);
   analysers.get(id)?.source.disconnect();
   analysers.delete(id);
   $('tile-' + id)?.remove();
