@@ -50,6 +50,14 @@
   #knock .card { max-width:380px; text-align:center; max-height:100%; overflow:auto; }
   #knock .row { display:flex; gap:8px; align-items:center; }
   #knock .row span { flex:1; text-align:left; overflow-wrap:anywhere; }
+  .schedule { border:1px solid var(--accent); border-radius:10px; padding:12px; line-height:1.7; font-size:.85rem; }
+  .schedule strong { font-size:1.3rem; display:block; }
+  input[type=datetime-local], textarea { width:100%; background:#0f1216; border:1px solid var(--border); border-radius:8px; color:var(--text); padding:9px 11px; font-family:inherit; font-size:.8rem; color-scheme:dark; }
+  .reserve { display:flex; flex-direction:column; gap:10px; }
+  a { color:var(--accent); overflow-wrap:anywhere; }
+  .modes { display:flex; gap:8px; }
+  .modes button { flex:1; padding:12px 6px; font-weight:700; }
+  .modes button[aria-pressed=true] { border:2px solid var(--accent); color:var(--accent); }
   #netInfo { font-size:.75rem; color:var(--text-dim); line-height:1.6; white-space:pre-line; }
   .tile .avatar { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:#222731; font-size:2.2rem; font-weight:700; }
   .tile.cam-off:not(.screen) .avatar { display:flex; }
@@ -103,13 +111,35 @@
 <div id="lobby">
   <form class="card" id="joinForm">
     <h1 id="lobbyTitle">ビデオ会議</h1><div class="note" id="versionText"></div>
+    <div class="modes" id="modes" hidden>
+      <button type="button" id="modeNow" aria-pressed="true">⚡ 今すぐ会議</button>
+      <button type="button" id="modeReserve" aria-pressed="false">📅 日時を予約</button>
+    </div>
+    <div id="reserveBox" class="reserve" hidden>
+      <div><label for="mTitle">会議名</label><input type="text" id="mTitle" maxlength="60" value="オンライン会議"></div>
+      <div><label for="mStart">開始日時</label><input type="datetime-local" id="mStart"></div>
+      <button type="button" class="primary" id="reserveBtn">招待URLを発行する</button>
+      <div id="reserveResult" hidden>
+        <label for="inviteText">参加者に送る案内文</label>
+        <textarea id="inviteText" rows="7" readonly></textarea>
+        <button type="button" id="copyInvite">案内文をコピー</button>
+        <a id="mailLink">メールを作成</a> / <a id="icsLink" download="meeting.ics">カレンダー登録用ファイル</a>
+        <label for="hostUrl">主催者専用URL(他の人に送らない。保存すること)</label>
+        <textarea id="hostUrl" rows="3" readonly></textarea>
+        <button type="button" id="copyHost">主催者URLをコピー</button>
+        <a id="openHost">今すぐ主催者として開く</a>
+      </div>
+      <div id="savedList" class="note"></div>
+    </div>
     <video id="preview" autoplay playsinline muted></video>
     <div><label for="nameInput">表示名</label><input type="text" id="nameInput" maxlength="30" required autocomplete="name"></div>
     <div><label for="bgSelect">背景</label><select id="bgSelect" class="bg-select" disabled><option value="none">背景:そのまま</option><option value="blur-s">背景:ぼかし(弱)</option><option value="blur-l">背景:ぼかし(強)</option><option value="sea">背景:画像(青系)</option><option value="room">背景:画像(暖色系)</option><option value="file">背景:画像ファイルを選ぶ...</option></select></div>
     <div><label for="qSelect">送信する画質</label><select id="qSelect" class="q-select"><option value="min">最低(160×120)</option><option value="low">低(320×240)</option><option value="mid">中(640×480)</option><option value="high">高(1280×720)</option></select></div>
     <div><label for="camSelect">カメラ</label><select id="camSelect"></select></div>
     <div><label for="micSelect">マイク</label><select id="micSelect"></select></div>
+    <div class="schedule" id="scheduleBox" hidden><div id="scheduleTitle"></div><strong id="countdown"></strong><div id="waitText"></div></div>
     <button class="primary" id="joinBtn" type="submit" disabled>準備中...</button>
+    <a id="instantLink" hidden>予約なしで、今すぐ別の会議を始める</a>
     <div class="note" id="lobbyNote">映像と音声はWebRTCで参加者間を直接(必要に応じて中継サーバ経由で)送受信する。接続の仲介には公開PeerServer(0.peerjs.com)を利用する。</div>
   </form>
 </div>
@@ -118,7 +148,7 @@
 <div id="room" hidden>
   <header>
     <span id="statusText">接続中...</span><span id="versionBadge"></span>
-    <span id="timer">00:00</span>
+    <span id="timer">00:00</span><span id="startBadge" hidden></span>
     <span id="recBadge" hidden>● 録画中</span>
     <span class="spacer"></span>
     <button id="copyBtn" hidden>招待URLをコピー</button>
@@ -151,7 +181,7 @@
         <div class="host-actions" id="hostActions" hidden>
           <button id="muteAllBtn">全員をミュート</button>
           <button id="lockBtn">会議をロック</button>
-          <button id="admitAllBtn">全員を許可</button>
+          <button id="admitAllBtn">全員を一括許可</button>
         </div>
       </div>
       <div class="pane" id="chatPane">
@@ -179,6 +209,7 @@
 <div id="knock" hidden><div class="card">
   <strong>🙋 参加リクエスト</strong>
   <div id="knockList"></div>
+  <button class="primary" id="knockAll" hidden>全員を一括許可</button>
   <button id="knockLater">あとで(参加者一覧から許可できる)</button>
 </div></div>
 <div id="toast" hidden></div>
@@ -190,7 +221,7 @@
 // 独自のPeerServerやTURNサーバを使う場合はここに指定する(空なら公開サーバと既定値)
 // 例: { config: { iceServers: [{ urls:'turn:example.com:3478', username:'u', credential:'p' }] } }
 const PEER_OPTIONS = {};
-const APP_VERSION = 'v6';
+const APP_VERSION = 'v8';
 // 画質の段階(高さ・フレーム数・映像の最大ビットレート)
 const QUALITY = {
   min:  { width: 160,  height: 120, fps: 12, bitrate: 100_000 },
@@ -202,8 +233,14 @@ const QUALITY = {
 const SEG_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/';
 
 const $ = (id) => document.getElementById(id);
-const hostIdFromUrl = new URLSearchParams(location.search).get('host');
+const params = new URLSearchParams(location.search);
+const hostIdFromUrl = params.get('host');          // 参加者用URL
+const roomFromUrl = params.get('room');            // 予約した会議の主催者用URL
 const isHost = !hostIdFromUrl;
+const startAt = Number(params.get('start')) || 0;  // 予約した開始時刻(0なら即時の会議)
+const scheduled = startAt > 0;
+const meetingTitle = (params.get('title') || '会議').slice(0, 60);
+const isOpen = () => !scheduled || Date.now() >= startAt;
 
 let peer = null, myId = null, hostConn = null, myName = '';
 let camTrack, micTrack, screenTrack = null;
@@ -437,7 +474,7 @@ async function setupDevices() {
   }
   $('joinBtn').disabled = false;
   $('bgSelect').disabled = camTrack.isBlank;
-  $('joinBtn').textContent = isHost ? '会議を開始' : '参加をリクエスト';
+  $('joinBtn').textContent = isHost ? (scheduled ? '主催者として入室' : '今すぐ会議を開始') : '参加をリクエスト';
 }
 $('camSelect').onchange = async (e) => {
   camTrack.stop();
@@ -521,7 +558,10 @@ $('joinForm').onsubmit = (ev) => {
   $('joinBtn').disabled = true;
   $('joinBtn').textContent = '接続中...';
 
-  peer = new Peer(undefined, { debug: 1, ...PEER_OPTIONS });
+  openPeer();
+};
+function openPeer() {
+  peer = new Peer(isHost && roomFromUrl ? roomFromUrl : undefined, { debug: 1, ...PEER_OPTIONS });
   peer.on('open', (id) => {
     if (joined) { if (isHost) $('statusText').textContent = '主催者'; return; }
     myId = id;
@@ -531,11 +571,17 @@ $('joinForm').onsubmit = (ev) => {
   if (isHost) peer.on('connection', onGuestConnection);
   peer.on('disconnected', () => { if (isHost && joined && !ended) $('statusText').textContent = '⚠ 仲介サーバに再接続中(新しい参加を受け付けられない)'; if (!ended && !peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
   peer.on('error', (err) => {
+    if (!joined && scheduled && !isHost && err.type === 'peer-unavailable') return retryJoin();
+    if (!joined && isHost && err.type === 'unavailable-id') {   // 直前に閉じた画面の登録が残っている場合
+      $('lobbyNote').textContent = 'この会議の主催者画面がほかで開いているか、前の接続が残っている。5秒後にもう一度試す。';
+      peer.destroy();
+      return setTimeout(openPeer, 5000);
+    }
     if (!joined && !isHost && err.type === 'peer-unavailable') return finish('会議が見つからない。主催者が会議を開いているか確認すること。');
     if (!joined) return finish('接続できなかった(' + err.type + ')。');
     toast('通信エラー: ' + err.type);
   });
-};
+}
 
 function keepAwake() {
   if (!ended && document.visibilityState === 'visible') navigator.wakeLock?.request('screen').catch(() => {});
@@ -549,7 +595,7 @@ function enterRoom() {
   if (joined) return;
   joined = true;
   keepAwake();
-  startedAt ||= Date.now();
+  startedAt ||= scheduled && !isOpen() ? startAt : Date.now();
   $('lobby').hidden = true;
   $('room').hidden = false;
   $('statusText').textContent = isHost ? '主催者' : '参加者';
@@ -567,14 +613,17 @@ function enterRoom() {
   setInterval(updateNetInfo, 2000);
   $('qAllBtn').hidden = !isHost;
   $('versionBadge').textContent = APP_VERSION;
-  if (isHost) toast('右上の「招待URLをコピー」で参加者を招待する');
+  if (isHost) toast(scheduled ? '参加者の依頼を待っている' : '右上の「招待URLをコピー」で参加者を招待する');
+  if (scheduled) { tick(); renderPeople(); }
 }
 
 // ===== 参加リクエストのポップアップ(主催者) =====
 function renderKnock() {
   const list = $('knockList');
   list.replaceChildren();
+  $('knockAll').hidden = [...waiting.values()].filter(w => !w.approved).length < 2;
   waiting.forEach((w, id) => {
+    if (w.approved) return;
     const row = el('div', 'row');
     const allow = actionButton('許可', () => admit(id));
     allow.className = 'primary';
@@ -587,42 +636,88 @@ function renderKnock() {
 // 待機室の状態からポップアップの表示を決める。「あとで」は20秒だけ有効
 function syncKnock() {
   const now = Date.now();
-  const show = [...waiting.values()].some(w => w.snoozeUntil <= now);
+  const show = [...waiting.values()].some(w => !w.approved && w.snoozeUntil <= now);
   if (show && $('knock').hidden) { $('knock').hidden = false; chime(); }
   else if (!show) $('knock').hidden = true;
 }
 $('knockLater').onclick = () => { waiting.forEach(w => w.snoozeUntil = Date.now() + 20000); syncKnock(); };
 
 // ===== 参加者側の制御 =====
-let knockTimer = null, delivered = false;
+let knockTimer = null, retryTimer = null, delivered = false;
+let hostVerified = !params.get('pk'), nonce = '', inbox = Promise.resolve();
+let hostState = 'absent', myApproval = false, hostOffset = 0;   // hostOffset:主催者の時計との差
+function retryJoin() {
+  if (joined || ended || retryTimer) return;
+  clearInterval(knockTimer);
+  const old = hostConn; hostConn = null; old?.close();
+  hostState = 'absent'; delivered = false; myApproval = false;
+  hostVerified = !params.get('pk');
+  updateWaiting();
+  retryTimer = setTimeout(() => { retryTimer = null; requestJoin(); }, 5000);
+}
 function requestJoin() {
-  $('joinBtn').textContent = '主催者に接続中...';
-  hostConn = peer.connect(hostIdFromUrl, { reliable: true });
+  if (joined || ended) return;
+  if (peer.disconnected) peer.reconnect();
+  if (!scheduled) $('joinBtn').textContent = '主催者に接続中...';
+  const conn = hostConn = peer.connect(hostIdFromUrl, { reliable: true });
   const began = Date.now();
-  const knock = () => hostConn.open && hostConn.send({ type: 'join-request', name: myName, version: APP_VERSION });
-  hostConn.on('open', knock);
-  hostConn.on('data', onHostMessage);
-  hostConn.on('close', () => finish('主催者との接続が切れた。'));
-  hostConn.on('error', () => finish('主催者に接続できなかった。'));
-  // 主催者から「受け付けた」と返るまで、再送しながら状況を表示する
+  nonce = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  const knock = () => conn.open && conn.send({ type: 'join-request', name: myName, version: APP_VERSION, nonce });
+  conn.on('open', knock);
+  conn.on('data', (d) => { if (hostConn === conn) inbox = inbox.then(() => onHostMessage(d)).catch(console.error); });
+  const lost = () => {
+    if (hostConn !== conn) return;
+    if (!joined && scheduled) retryJoin(); else finish('主催者との接続が切れた。');
+  };
+  conn.on('close', lost);
+  conn.on('error', lost);
+  // 入室できるまで定期的に依頼を送り、状況を表示する
+  clearInterval(knockTimer);
   knockTimer = setInterval(() => {
-    if (joined || ended || delivered) return clearInterval(knockTimer);
+    if (joined || ended) return clearInterval(knockTimer);
     knock();
-    if (Date.now() - began < 15000) return;
-    const ice = hostConn.peerConnection?.iceConnectionState || '不明';
-    $('lobbyNote').textContent = hostConn.open
+    if (delivered || Date.now() - began < 15000) return;
+    const ice = conn.peerConnection?.iceConnectionState || '不明';
+    $('lobbyNote').textContent = conn.open
       ? '主催者とはつながったが、受付の応答がない。主催者側のファイルが古い可能性がある。'
-      : `主催者の端末とつながらない(状態: ${ice})。(1) 主催者が会議画面を開いたままか (2) 招待URLが今の会議のものか (3) 別の回線で試すとどうか、を確認すること。`;
+      : `主催者の端末とつながらない(状態: ${ice})。(1) 主催者が会議画面を開いたままか (2) 招待URLが正しいか (3) 別の回線で試すとどうか、を確認すること。`;
+    if (scheduled && !conn.open && Date.now() - began > 30000) retryJoin();
   }, 3000);
 }
+// 待ち画面の表示
+function updateWaiting() {
+  if (!scheduled || isHost || joined || ended) return;
+  const left = startAt - (Date.now() + hostOffset);
+  $('countdown').textContent = left > 0 ? '開始まで ' + duration(left) : '開始時刻を過ぎた';
+  if (!peer) { $('waitText').textContent = '表示名を入力して「参加をリクエスト」を押すと、待ち状態になる。'; return; }
+  $('waitText').textContent = hostState === 'absent'
+    ? '主催者の入室を待っている。この画面を開いたままにすること。'
+    : myApproval ? '主催者の許可済み。開始時刻になると自動で入室する。'
+    : left > 0 ? '主催者は入室している。開始時刻まで待つこと。' : '主催者の許可を待っている。';
+  $('joinBtn').textContent = '待っています...';
+}
+function duration(ms) {
+  const t = Math.ceil(ms / 1000), d = Math.floor(t / 86400);
+  const hms = [Math.floor(t / 3600) % 24, Math.floor(t / 60) % 60, t % 60].map(n => String(n).padStart(2, '0')).join(':');
+  return (d ? d + '日 ' : '') + hms;
+}
 
-function onHostMessage(d) {
+async function onHostMessage(d) {
   if (ended || !d) return;
+  if (!hostVerified) {                       // 主催者専用URLを持つ相手かを署名で確かめる
+    if (d.type !== 'waiting' || !await verifyHost(d.signature)) return;
+    hostVerified = true;
+  }
   switch (d.type) {
     case 'waiting':
       delivered = true;
-      $('joinBtn').textContent = '主催者の許可を待っています...';
       $('lobbyNote').textContent = 'リクエストは主催者に届いた。';
+      if (scheduled) {
+        hostState = 'present';
+        myApproval = !!d.approved;
+        if (Number.isFinite(d.startsIn)) hostOffset = startAt - d.startsIn - Date.now();
+        updateWaiting();
+      } else $('joinBtn').textContent = '主催者の許可を待っています...';
       break;
     case 'accepted':
       d.members.forEach(m => members.set(m.id, { name: cleanName(m.name), state: cleanState(m.state) }));
@@ -659,7 +754,9 @@ function onHostMessage(d) {
     case 'lower-hand': state.hand = false; applyState(); break;
     case 'recording': setRecording(d.on); toast(d.on ? '主催者が録画を開始した' : '録画が終了した'); break;
     case 'kicked': finish('主催者により退出させられた。'); break;
-    case 'end': finish('主催者が会議を終了した。'); break;
+    case 'end':
+      if (!joined && scheduled) retryJoin(); else finish('主催者が会議を終了した。');
+      break;
   }
 }
 
@@ -672,11 +769,14 @@ function onGuestConnection(conn) {
     if (d.type === 'join-request') {
       if (guestConns.has(id)) return;
       if (locked) { toast('ロック中のため ' + cleanName(d.name) + ' の参加を断った'); return reject(conn, 'locked'); }
-      conn.send({ type: 'waiting' });
-      if (waiting.has(id)) return;
+      const known = waiting.get(id);
+      const reply = (signature) => conn.open && conn.send({ type: 'waiting', signature, approved: !!waiting.get(id)?.approved, startsIn: scheduled ? startAt - Date.now() : null });
+      if (known) { reply(known.signature); return; }
+      const entry = { conn, name: cleanName(d.name), version: d.version, snoozeUntil: 0, approved: false, signature: null };
       $('knock').hidden = true;                // 新しい依頼のたびに出し直す
-      waiting.set(id, { conn, name: cleanName(d.name), version: d.version, snoozeUntil: 0 });
+      waiting.set(id, entry);
       renderPeople();
+      sign(String(d.nonce || '').slice(0, 80)).then((signature) => { entry.signature = signature; reply(signature); });
       return;
     }
     if (!guestConns.has(id)) return;   // 未許可の相手からの操作は受け付けない
@@ -703,6 +803,11 @@ function reject(conn, reason) {
 function admit(id) {
   const w = waiting.get(id);
   if (!w) return;
+  if (!isOpen()) {                             // 開始前の許可は予約しておく
+    w.approved = true;
+    w.conn.send({ type: 'waiting', signature: w.signature, approved: true, startsIn: startAt - Date.now() });
+    return renderPeople();
+  }
   waiting.delete(id);
   const list = [{ id: myId, name: myName, state }, ...[...members].map(([mid, m]) => ({ id: mid, ...m }))];
   const initial = { mic: true, cam: true, screen: false, hand: false };
@@ -1007,7 +1112,7 @@ function renderPeople() {
     waiting.forEach((w, id) => {
       const row = el('div', 'person');
       row.append(el('span', 'name', w.name),
-        actionButton('許可', () => admit(id)),
+        w.approved ? el('span', '', '許可済(時刻に入室)') : actionButton('許可', () => admit(id)),
         actionButton('拒否', () => { waiting.delete(id); reject(w.conn); renderPeople(); }));
       list.append(row);
     });
@@ -1030,7 +1135,13 @@ function renderPeople() {
 }
 $('muteAllBtn').onclick = () => { broadcast({ type: 'mute' }); toast('全員のマイクをOFFにした'); };
 $('lockBtn').onclick = () => { locked = !locked; $('lockBtn').textContent = locked ? 'ロックを解除' : '会議をロック'; };
-$('admitAllBtn').onclick = () => [...waiting.keys()].forEach(admit);
+function admitAll() {
+  if (!waiting.size) return toast('許可を待っている人はいない');
+  const count = [...waiting.values()].filter(w => !w.approved).length;
+  [...waiting.keys()].forEach(admit);
+  if (!isOpen()) toast(`${count}名を許可した。開始時刻になると入室する`);
+}
+$('admitAllBtn').onclick = $('knockAll').onclick = admitAll;
 
 // ===== サイドパネル・チャット・リアクション =====
 let openPane = null;
@@ -1147,11 +1258,15 @@ $('recBtn').onclick = () => recording ? stopRecording() : startRecording();
 
 // ===== 招待・経過時間・ショートカット・退出 =====
 $('copyBtn').onclick = async () => {
-  const url = `${location.origin}${location.pathname}?host=${encodeURIComponent(myId)}`;
+  const url = scheduled ? guestUrl(myId, startAt, meetingTitle, params.get('pk')) : `${baseUrl()}?host=${encodeURIComponent(myId)}`;
   try { await navigator.clipboard.writeText(url); toast('招待URLをコピーした'); }
   catch (e) { prompt('このURLをコピーして送ること', url); }
 };
 function tick() {
+  const before = scheduled && !isOpen();
+  $('startBadge').hidden = !before;
+  if (before) { $('startBadge').textContent = '開始まで ' + duration(startAt - Date.now()); $('timer').textContent = ''; return; }
+  if (scheduled && isHost) openMeeting();
   const s = Math.floor((Date.now() - startedAt) / 1000);
   const mm = String(Math.floor(s / 60)).padStart(2, '0'), ss = String(s % 60).padStart(2, '0');
   $('timer').textContent = `${mm}:${ss}`;
@@ -1184,7 +1299,117 @@ $('leaveBtn').onclick = () => {
 window.addEventListener('beforeunload', (e) => { if (joined && !ended) e.preventDefault(); });
 window.addEventListener('pagehide', () => peer?.destroy());
 
+// ===== 開始時刻の処理(主催者) =====
+let opened = false;
+function openMeeting() {
+  [...waiting].forEach(([id, w]) => { if (w.approved) admit(id); });
+  if (opened) return;
+  opened = true;
+  renderPeople();
+  if (waiting.size) toast('開始時刻になった。参加を許可すること');
+}
+
+// ===== 主催者の確認(公開鍵の署名) =====
+const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
+const SIGN = { name: 'ECDSA', hash: 'SHA-256' };
+const bytes = (text) => new TextEncoder().encode(text);
+const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64 = (t) => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function sign(text) {
+  const d = params.get('sk'), pk = params.get('pk');
+  if (!d || !pk) return null;
+  const [x, y] = pk.split('.');
+  const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x, y, d }, ECDSA, false, ['sign']);
+  return toB64(await crypto.subtle.sign(SIGN, key, bytes(hostPeerId() + '|' + text)));
+}
+async function verifyHost(signature) {
+  try {
+    const [x, y] = params.get('pk').split('.');
+    const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x, y }, ECDSA, false, ['verify']);
+    return await crypto.subtle.verify(SIGN, key, fromB64(signature), bytes(hostPeerId() + '|' + nonce));
+  } catch (e) { return false; }
+}
+const hostPeerId = () => isHost ? roomFromUrl : hostIdFromUrl;
+
+// ===== 会議の予約 =====
+const baseUrl = () => location.href.split(/[?#]/)[0];
+const guestUrl = (room, start, title, pk) => `${baseUrl()}?${new URLSearchParams({ host: room, start, title, pk })}`;
+function savedMeetings() {
+  try { return JSON.parse(localStorage.getItem('meetReservations') || '[]'); } catch (e) { return []; }
+}
+function renderSaved() {
+  const box = $('savedList');
+  box.replaceChildren();
+  savedMeetings().filter(m => m.start > Date.now() - 86400000).forEach((m) => {
+    const a = el('a', '', `${new Date(m.start).toLocaleString('ja-JP')} ${m.title}(主催者として開く)`);
+    a.href = m.url;
+    const line = el('div'); line.append(a); box.append(line);
+  });
+}
+function icsFile(title, start, url) {
+  const stamp = (t) => new Date(t).toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const esc = (t) => t.replace(/\\/g, '\\\\').replace(/[,;]/g, '\\$&').replace(/\n/g, '\\n');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//meet//JP', 'BEGIN:VEVENT', `UID:${start}-${Math.random().toString(36).slice(2)}@meet`,
+    `DTSTAMP:${stamp(Date.now())}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(start + 3600000)}`,
+    `SUMMARY:${esc(title)}`, `DESCRIPTION:${esc('参加URL: ' + url)}`, `URL:${url}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+}
+$('reserveBtn').onclick = async () => {
+  const start = new Date($('mStart').value).getTime();
+  const title = $('mTitle').value.trim() || 'オンライン会議';
+  if (!start || start < Date.now()) return toast('開始日時には、これから先の日時を指定する');
+  if (!crypto.subtle) return toast('https:// で開くと予約できる');
+  const pair = await crypto.subtle.generateKey(ECDSA, true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  const room = 'meet-' + toB64(crypto.getRandomValues(new Uint8Array(16))).replace(/[-_]/g, 'x');
+  const pk = jwk.x + '.' + jwk.y;
+  const invite = guestUrl(room, start, title, pk);
+  const hostLink = `${baseUrl()}?${new URLSearchParams({ room, start, title, pk, sk: jwk.d })}`;
+  const when = new Date(start).toLocaleString('ja-JP', { dateStyle: 'full', timeStyle: 'short' });
+  const text = `「${title}」のご案内\n\n日時:${when}\n参加URL:${invite}\n\nURLを開き、表示名を入力して「参加をリクエスト」を押してください。開始時刻までは待ち画面になります。`;
+  $('inviteText').value = text;
+  $('hostUrl').value = hostLink;
+  $('openHost').href = hostLink;
+  $('mailLink').href = `mailto:?subject=${encodeURIComponent(title + 'のご案内')}&body=${encodeURIComponent(text)}`;
+  $('icsLink').href = URL.createObjectURL(new Blob([icsFile(title, start, invite)], { type: 'text/calendar' }));
+  $('reserveResult').hidden = false;
+  try { localStorage.setItem('meetReservations', JSON.stringify([...savedMeetings(), { start, title, url: hostLink }].slice(-10))); } catch (e) {}
+  renderSaved();
+};
+async function copyText(id) {
+  try { await navigator.clipboard.writeText($(id).value); toast('コピーした'); }
+  catch (e) { $(id).select(); toast('選択した内容をコピーすること'); }
+}
+$('copyInvite').onclick = () => copyText('inviteText');
+$('copyHost').onclick = () => copyText('hostUrl');
+
 // ===== 初期化 =====
+$('modes').hidden = !isHost || scheduled;
+function setMode(reserve) {
+  $('modeNow').setAttribute('aria-pressed', !reserve);
+  $('modeReserve').setAttribute('aria-pressed', reserve);
+  $('reserveBox').hidden = !reserve;
+  // 予約の画面では、入室に関する項目を隠す
+  ['preview', 'nameInput', 'bgSelect', 'qSelect', 'camSelect', 'micSelect'].forEach(id => {
+    const node = id === 'preview' ? $(id) : $(id).parentElement;
+    node.hidden = reserve;
+  });
+  $('joinBtn').hidden = reserve;
+}
+$('modeNow').onclick = () => setMode(false);
+$('modeReserve').onclick = () => setMode(true);
+if (isHost && scheduled) { $('instantLink').hidden = false; $('instantLink').href = baseUrl(); }
+renderSaved();
+if (scheduled) {
+  $('scheduleBox').hidden = false;
+  $('scheduleTitle').textContent = `${meetingTitle} / ${new Date(startAt).toLocaleString('ja-JP')} 開始`;
+  const showLobby = () => {
+    if (joined || ended) return;
+    if (!isHost) return updateWaiting();
+    $('countdown').textContent = isOpen() ? '開始時刻を過ぎた' : '開始まで ' + duration(startAt - Date.now());
+    $('waitText').textContent = isOpen() ? '入室すると会議が始まる。' : '開始時刻までに入室すること。';
+  };
+  showLobby(); setInterval(showLobby, 1000);
+}
 $('versionText').textContent = '版: ' + APP_VERSION;
 $('lobbyTitle').textContent = isHost ? 'ビデオ会議を開く' : 'ビデオ会議に参加する';
 try { $('nameInput').value = localStorage.getItem('meetName') || ''; } catch (e) {}
